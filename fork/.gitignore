@@ -4,6 +4,8 @@ settings.json
 .test-home/
 /bridge/scenarios/runs/
 ui.token
+*.dpapi
+*.key
 no-auth
 harness-data/
 
