@@ -1,0 +1,11 @@
+# This PC's settings and records
+settings.json
+.releases/
+.test-home/
+/bridge/scenarios/runs/
+ui.token
+no-auth
+harness-data/
+
+# The code of a plugin, not a build result as in the rest of this repository
+!/plugins/*/lib/
