@@ -1,0 +1,24 @@
+{
+  // Checks the plugin against the harness release that actually runs it, not the source tree. The release is looked
+  // for from a clone in the home folder and from one in a folder below it.
+  // Run: node node_modules/typescript/bin/tsc -p packages/experimental/conversation-bridge/tsconfig.installed.json
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "composite": false,
+    "incremental": false,
+    "emitDeclarationOnly": false,
+    "skipLibCheck": true,
+    "rootDir": "C:/",
+    "paths": {
+      "@deepseek-ai/*": [
+        "../../../../AppData/Roaming/npm/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/*/lib/types/index.d.ts",
+        "../../../../AppData/Roaming/npm/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/*",
+        "../../../../../AppData/Roaming/npm/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/*/lib/types/index.d.ts",
+        "../../../../../AppData/Roaming/npm/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/*"
+      ]
+    }
+  },
+  "include": ["src/*.ts"],
+  "references": []
+}

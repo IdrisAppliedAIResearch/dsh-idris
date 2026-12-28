@@ -1,0 +1,1972 @@
+/**
+ * Runs the shared conversations on one device.
+ *
+ * The desktop is the hub. It owns the turn ledger, queues work for the laptop,
+ * delivers it when the link is up, and wakes the desktop agent with results.
+ * The laptop accepts one delivery at a time, answers it, and reports back
+ * through the desktop's sync requests. Nothing is lost when either side stops:
+ * every obligation is on disk before it is acted on.
+ */
+
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import type { IncomingMessage } from 'node:http';
+import { tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import type { Context, Events } from '@deepseek-ai/cordis';
+import { brandString } from '@deepseek-ai/dsh-brand';
+import type {} from '@deepseek-ai/dsh-agent-preset-registry';
+import type {} from '@deepseek-ai/dsh-experimental-speech-to-text';
+import type {} from '@deepseek-ai/dsh-jobs';
+import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent';
+import type { SessionId } from '@deepseek-ai/dsh-session';
+import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval';
+import type { AskUserQuestionAnswer, AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions';
+import { validateConfig, type Config, type ConversationConfig, type IdleConfig } from './config.ts';
+import { RequestError } from './errors.ts';
+import {
+  describeFile, inside, inspectFile, keepCopies, listFiles, namedIn, pathsIn, removeFolder, requireWritable, safeName, storeFile, type FileEntry, type WritePolicy,
+} from './files.ts';
+import { filesHere, SessionBinding, type SettledTurn } from './harness.ts';
+import { PeerLink, type LinkStatus } from './link.ts';
+import { DesktopModelGate, runScript, ScriptModelGate, type ModelGate, type ModelStatus } from './model.ts';
+import { answerFrom, questionMessage } from './questions.ts';
+import {
+  handoverFrom, PeerClient, PeerRejectedError, PROTOCOL, toWire,
+  type Handover, type SyncRequest, type SyncResponse, type TurnDelivery, type WireMessage,
+} from './remote.ts';
+import {
+  ConversationRouter, isOpen, otherDevice, parseAudience, DEVICES, PREPARING_MODEL,
+  type Attachment, type BridgeMessage, type CommandDetails, type CommandResult, type CommandTier, type Device, type MessageKind, type SentFiles,
+  type TurnRecord,
+} from './router.ts';
+import { isRecord, JsonRouterStore, readJson, writeJson } from './store.ts';
+
+interface Managed {
+  readonly config: ConversationConfig;
+  readonly router: ConversationRouter;
+  readonly store: JsonRouterStore;
+  readonly binding: SessionBinding;
+  /** Serializes prompt submission so messages reach the agent in order. */
+  chain: Promise<void>;
+  /** Tasks the desktop agent has sent since the person last spoke. */
+  unattendedTasks: number;
+  /** Tool calls currently collecting laptop results for this conversation. */
+  waiters: number;
+  notice?: string;
+  /** Files of the desktop agent's latest answer are still being copied. */
+  attaching?: Promise<void>;
+  /** Who the latest bridge turn answers, for follow-up turns the harness starts itself. */
+  lastOrigin: Pick<TurnRecord, 'origin' | 'notify'>;
+}
+
+export interface HumanInput {
+  readonly id?: string;
+  readonly text: string;
+  readonly kind?: MessageKind;
+  readonly mime?: string;
+  readonly dataBase64?: string;
+  readonly replyTo?: string;
+  readonly files?: SentFiles;
+}
+
+export interface CreateConversationInput {
+  readonly title: string;
+  readonly cwd?: string;
+  /** For tests and scripts: notifiers do not follow this chat. */
+  readonly quiet?: boolean;
+}
+
+export interface CommandRequestInput {
+  readonly id?: string;
+  readonly command: string;
+  readonly tier: CommandTier;
+  readonly shell: 'powershell' | 'cmd';
+  readonly timeout?: number;
+}
+
+export interface LaptopReport {
+  readonly messageId: string;
+  readonly outcome: TurnRecord['state'];
+  readonly text: string;
+  readonly detail?: string;
+  readonly steps?: number;
+  readonly seconds?: number;
+  /** Copies on this desktop of the files the answer hands over. */
+  readonly files?: readonly string[];
+}
+
+type ApprovalRequestEvent = Parameters<Events['approval/request']>[0];
+type QuestionRequestEvent = Parameters<Events['user-questions/request']>[0];
+
+/** A harness permission request that is holding up an agent. */
+export interface PendingApproval {
+  readonly id: string;
+  readonly tool: string;
+  readonly reason: string;
+  /** Exactly what would run, so the person can judge it. */
+  readonly command: string;
+  readonly askedAt: string;
+}
+
+export interface Presence {
+  readonly desktop: { readonly model: ModelStatus; readonly working: boolean };
+  readonly laptop: LinkStatus & { readonly model: ModelStatus; readonly working: boolean };
+}
+
+export type SendResult =
+  | { readonly accepted: true; readonly turn: TurnRecord }
+  | { readonly accepted: false; readonly reason: 'busy'; readonly turn: TurnRecord }
+  | { readonly accepted: false; readonly reason: 'unattended'; readonly tasks: number };
+
+export type WaitResult =
+  | { readonly status: 'finished'; readonly reports: LaptopReport[] }
+  | { readonly status: 'nothing_running' | 'still_working' | 'new_message' };
+
+const LOST_AFTER_MS = 10 * 60_000;
+const MAX_CONTEXT_CHARS = 16_000;
+const DELETED_KEPT_MS = 7 * 24 * 3_600_000;
+const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
+
+async function readToken(path: string): Promise<string> {
+  try {
+    return (await readFile(path, 'utf8')).replace(/^\uFEFF/, '').trim();
+  } catch {
+    return '';
+  }
+}
+
+function isConversationConfig(value: unknown): value is ConversationConfig {
+  if (!isRecord(value)) return false;
+  const text = (key: string): boolean => typeof value[key] === 'string' && value[key] !== '';
+  return text('id') && text('sessionId') && text('title') && text('cwd')
+    && (value.peerSessionId === undefined || text('peerSessionId'))
+    && (value.provider === undefined || typeof value.provider === 'string')
+    && (value.model === undefined || typeof value.model === 'string')
+    && (value.maxTokens === undefined || (Number.isSafeInteger(value.maxTokens) && Number(value.maxTokens) > 0));
+}
+
+/** The whole chat as a file, for an agent that needs what was left out of its context. */
+const TRANSCRIPT = 'whole-chat.txt';
+
+/**
+ * The newest context that fits, because a slow model should not re-read a
+ * long backlog. An agent that does not know of the rest would deny that it was
+ * ever said, so it is told how much is missing and in which file it is.
+ */
+function recentContext(messages: readonly BridgeMessage[], transcript: string | undefined, limit = MAX_CONTEXT_CHARS): { told: BridgeMessage[]; cut: boolean } {
+  const told: BridgeMessage[] = [];
+  const where = transcript === undefined ? '' : ` The whole chat is in ${transcript}`;
+  let size = 0;
+  let cut = false;
+  for (const message of [...messages].reverse()) {
+    size += message.text.length;
+    if (told.length > 0 && size > limit) break;
+    // The newest one is always told, but not a whole log file that is meant for the other agent.
+    const fits = message.text.length <= limit;
+    cut ||= !fits;
+    told.unshift(fits ? message : { ...message, text: `${message.text.slice(0, limit)}\n[Shortened here.${where}]` });
+  }
+  const left = messages.length - told.length;
+  if (left > 0) told[0] = { ...told[0]!, text: `[${left === 1 ? '1 earlier message is' : `${left} earlier messages are`} left out here.${where}]\n${told[0]!.text}` };
+  return { told, cut: cut || left > 0 };
+}
+
+/** What one request to the laptop carries in pictures and recordings, as base64. It accepts 20 MB in all. */
+const MAX_MEDIA_CHARS = 16 * 1024 * 1024;
+
+/** Files the desktop's answers name go along with the next message to the laptop, up to this size together. */
+const MAX_ALONG_BYTES = 10 * 1024 * 1024;
+
+/**
+ * Pictures that were meant for the other agent go along while there is room for them, the newest first, because the
+ * next question may well be about them. The words of a recording are enough.
+ */
+function limitMedia(messages: readonly BridgeMessage[], room: number): BridgeMessage[] {
+  let left = room;
+  return [...messages].reverse().map(({ dataBase64, ...message }) => {
+    if (dataBase64 === undefined || message.heard !== undefined) return message;
+    left -= dataBase64.length;
+    return left < 0 ? message : { ...message, dataBase64 };
+  }).reverse();
+}
+
+/** Two minutes of speech take a few seconds, plus loading the recognizer the first time. */
+const LISTENING_MS = 90_000;
+
+/** How long the desktop may work on a message to both before the laptop answers without it, for example because it waits for a permission. */
+const LEAD_MS = 10 * 60_000;
+
+/** Why a message to both is not with the laptop yet. */
+export const AFTER_DESKTOP = 'After the desktop, to check and complete its answer.';
+
+/** An agent that has nothing to add to the other one's answer only says so. The chat app shows that as a mark on that answer. */
+const isReaction = (message: BridgeMessage, messages: readonly BridgeMessage[]): boolean => message.channel === 'settlement' && /^\s*👍\p{Emoji_Modifier}?\s*$/u.test(message.text)
+  && messages.some(other => other.channel === 'settlement' && other.replyTo === message.replyTo && other.sender !== message.sender && other.text !== message.text);
+
+/** Why a message to both got no answer from the laptop. */
+export const PASSED_ON = 'The desktop passed it on.';
+
+/** What a person types to stop work, and nothing else. */
+const STOP = /^\s*(?:please\s+)?(?:stop|cancel|abort|halt)(?:\s+(?:it|that|this|now|please|everything))*[\s.!]*$/i;
+
+export class BridgeManager {
+  private readonly conversations = new Map<string, Managed>();
+  /** Deleted chats the laptop still has to forget, or that the static configuration would bring back. */
+  private readonly deleted = new Set<string>();
+  private readonly disposers: Array<() => unknown> = [];
+  private readonly gate: ModelGate | undefined;
+  private readonly client: PeerClient | undefined;
+  private readonly link: PeerLink | undefined;
+  private readonly activityWaiters = new Set<() => void>();
+  private activityVersion = 1;
+  private peerModel: ModelStatus = { state: 'none' };
+  private localModel: { status: ModelStatus; readAt: number } = { status: { state: 'none' }, readAt: 0 };
+  /** Acknowledgements the laptop has not received yet. */
+  private ackMessages: string[] = [];
+  private ackTurns: Array<{ conversation_id: string; message_id: string }> = [];
+  /** Load the laptop model as soon as the link is up, without a task. */
+  private prewarmUntil = 0;
+  /** When an agent on this device last had something to do. */
+  private usedAt = Date.now();
+  /** This harness is about to stop because it was idle. */
+  private retiring = false;
+  /** When the laptop last answered. The link's own state starts over whenever it changes. */
+  private laptopSeenAt: number | undefined;
+  private readonly startedAt = Date.now();
+  /** Approved commands that were begun, so that a second tap does not run them again. */
+  private readonly begun = new Set<string>();
+  private readonly lostNotified = new Set<string>();
+  private readonly missing = new Map<string, number>();
+  private readonly notifying = new Set<string>();
+  /** Recordings that are being listened to. Their turns wait for the words. */
+  private readonly hearing = new Map<string, Promise<void>>();
+  private readonly questions = new Map<string, { items: readonly AskUserQuestionItem[]; answer: (answer: AskUserQuestionAnswer) => void }>();
+  private readonly approvals = new Map<string, PendingApproval & { conversationId: string; answer: (outcome: ApprovalOutcome) => void }>();
+  private disposed = false;
+  /** The list of chats on disk is out of date. A chat missing there loses its files at the next start. */
+  private registryOwed = false;
+
+  constructor(private readonly ctx: Context, private readonly config: Config) {
+    validateConfig(config);
+    if (config.modelControl !== undefined) this.gate = new ScriptModelGate(config.modelControl, () => ctx.get('shell'), join(config.dataDir, 'model-loaded-here'));
+    else if (config.desktopModel !== undefined) this.gate = new DesktopModelGate(config.desktopModel);
+    const peer = config.peer;
+    if (peer !== undefined && config.device === 'desktop') {
+      this.client = new PeerClient(() => this.link?.baseUrl(), () => readToken(peer.tokenFile));
+      this.link = new PeerLink({
+        config: peer,
+        client: this.client,
+        demanded: () => this.laptopNeeded(),
+        exchange: () => this.exchange(),
+        sweep: () => { this.sweep(); },
+        onChange: () => { this.touch(); },
+        log: message => { this.ctx.logger.warn(message); },
+      });
+    }
+  }
+
+  get device(): Device {
+    return this.config.device;
+  }
+
+  get version(): number {
+    return this.activityVersion;
+  }
+
+  async init(): Promise<void> {
+    await mkdir(this.config.dataDir, { recursive: true });
+    const tombstones = await readJson(join(this.config.dataDir, 'deleted.json'));
+    if (Array.isArray(tombstones)) for (const id of tombstones) if (typeof id === 'string') this.deleted.add(id);
+    for (const conversation of [...await this.readRegistry(), ...this.config.conversations]) {
+      if (this.conversations.has(conversation.id) || this.deleted.has(conversation.id)) continue;
+      await this.addConversation(conversation);
+    }
+    await this.purgeDeleted();
+    await this.removeOrphans();
+    this.disposers.push(
+      this.ctx.on('session/event', (session, event) => {
+        const managed = this.bySession(session.id);
+        if (managed === undefined) return;
+        if (event.type === 'user/message' && event.data.source.kind === 'user') this.resetAttendance(managed);
+        managed.binding.observe(session, event);
+      }),
+      this.ctx.on('approval/request', (request, next) => this.shareApproval(request, next), { prepend: true }),
+      this.ctx.on('user-questions/request', (request, next) => this.shareQuestion(request, next), { prepend: true }),
+      this.ctx.on('agent/assistant-stream', ({ agent }) => { this.bySession(agent.id)?.binding.observeStream(); }),
+      this.ctx.on('agent/created', ({ agent }) => {
+        const managed = this.bySession(agent.id);
+        if (managed === undefined) return undefined;
+        // The harness page may open the session before the bridge does.
+        managed.binding.dropStale(agent);
+        void this.flushDesktopContext(managed);
+        return undefined;
+      }),
+      this.ctx.on('agent/status', ({ agent, status }) => {
+        const managed = this.bySession(agent.id);
+        if (managed === undefined) return;
+        if (status === 'idle') this.sweepDropped(managed);
+        this.touch();
+      }),
+    );
+    const timer = setInterval(() => { this.localPass(); }, 5_000);
+    timer.unref();
+    this.disposers.push(() => { clearInterval(timer); });
+    this.link?.start();
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    this.link?.stop();
+    for (const dispose of this.disposers.splice(0)) await dispose();
+    for (const waiter of [...this.activityWaiters]) waiter();
+    await Promise.allSettled([...this.conversations.values()].map(async managed => {
+      await managed.binding.dispose();
+      // Whatever still finishes late must not overwrite what the next instance has saved.
+      await managed.store.close();
+    }));
+  }
+
+  // ---- conversations ----
+
+  async createConversation(input: CreateConversationInput): Promise<ConversationConfig> {
+    const config: ConversationConfig = {
+      id: randomUUID(),
+      // The harness names main sessions this way, and tools that follow them, such as notifiers, look for it.
+      sessionId: input.quiet === true ? randomUUID() : `session-${randomUUID()}`,
+      peerSessionId: randomUUID(),
+      title: input.title.trim() || 'New conversation',
+      cwd: input.cwd ?? this.defaultCwd(),
+      appCreated: true,
+      createdAt: new Date().toISOString(),
+    };
+    await this.addConversation(config);
+    await this.writeRegistry();
+    this.touch();
+    return config;
+  }
+
+  /** The chat bound to an agent's own session. The first use from a new session opens one. */
+  async conversationForAgent(agent: Agent): Promise<string> {
+    const existing = this.bySession(agent.id);
+    if (existing !== undefined) return existing.config.id;
+    if (this.config.device !== 'desktop') throw new Error('this session is not part of a shared conversation');
+    let title = '';
+    for (const event of agent.session.snapshotEvents() as readonly { readonly type: string; readonly data: unknown }[]) {
+      if (event.type === 'session/title' && isRecord(event.data) && typeof event.data.title === 'string') title = event.data.title;
+    }
+    const config: ConversationConfig = {
+      id: randomUUID(),
+      sessionId: agent.id,
+      peerSessionId: randomUUID(),
+      title: title.trim() || 'Laptop work',
+      cwd: agent.session.header.cwd ?? this.defaultCwd(),
+      createdAt: new Date().toISOString(),
+    };
+    await this.addConversation(config);
+    await this.writeRegistry();
+    this.touch();
+    return config.id;
+  }
+
+  /**
+   * Delete a chat on both devices. Its history file stays recoverable for a
+   * week. A desktop session the person opened themselves is left alone; one the
+   * chat app created is archived.
+   */
+  async deleteConversation(id: string): Promise<void> {
+    const managed = this.require(id);
+    await this.interrupt(id).catch(() => undefined);
+    this.conversations.delete(id);
+    this.deleted.add(id);
+    await this.writeDeleted();
+    await this.writeRegistry();
+    await managed.store.close();
+    const archive = join(this.config.dataDir, 'deleted');
+    await mkdir(archive, { recursive: true });
+    await rename(managed.store.filePath, join(archive, `${id}.json`)).catch((error: unknown) => {
+      if (!isRecord(error) || error.code !== 'ENOENT') throw error;
+    });
+    await removeFolder(this.filesFolder(id));
+    if (managed.config.appCreated === true) {
+      const workspaces = (this.ctx as { get(name: string): unknown }).get('workspaceRegistry') as {
+        archiveSession(id: SessionId, options?: { stopActivity?: boolean }): Promise<void>;
+      } | undefined;
+      await workspaces?.archiveSession(brandString<SessionId>(managed.config.sessionId), { stopActivity: true })
+        .catch(error => { this.ctx.logger.warn(`could not archive the chat's session: ${errorText(error)}`); });
+    }
+    void this.link?.kick();
+    this.touch();
+  }
+
+  /** Remove the laptop's half of a deleted chat, including the session made for it. */
+  async forgetConversation(id: string): Promise<void> {
+    const managed = this.conversations.get(id);
+    if (managed === undefined) return;
+    this.cancelLocal(managed);
+    this.conversations.delete(id);
+    await this.writeRegistry();
+    await managed.binding.dispose();
+    await managed.store.close();
+    await rm(managed.store.filePath, { force: true });
+    await removeFolder(this.filesFolder(id));
+    // Not every harness release can delete sessions, and a chat that never got an answer has none.
+    const sessions = this.ctx.get('sessionPersistence') as { delete?(id: string): Promise<void> } | undefined;
+    await sessions?.delete?.(managed.config.sessionId)
+      .catch((error: unknown) => { this.ctx.logger.warn(`could not delete the chat's session: ${errorText(error)}`); });
+    this.touch();
+  }
+
+  listConversations(): Array<Record<string, unknown>> {
+    return [...this.conversations.values()].map(({ config, router, binding }) => {
+      const messages = router.messages(500);
+      const first = messages[0];
+      const last = messages.at(-1);
+      const shown = messages.findLast(message => !isReaction(message, messages)) ?? last;
+      return {
+        id: config.id,
+        title: config.title,
+        created_at: first?.createdAt ?? config.createdAt ?? null,
+        updated_at: last?.createdAt ?? config.createdAt ?? null,
+        // A picture or a file without words still says what it is.
+        last_message: shown === undefined ? '' : shown.text || shown.heard || shown.files?.names[0] || { image: 'Photo', audio: 'Voice message' }[shown.kind as string] || '',
+        last_sender: shown?.sender ?? null,
+        requires_laptop: 1,
+        status: 'active',
+        // The desktop agent may also be working on something the person typed in the harness.
+        working: DEVICES.filter(device => router.openTurns(device).length > 0 || (device === this.config.device && binding.running)),
+        needs_you: this.pendingApprovals(config.id).length > 0 || this.questions.has(config.id),
+      };
+    }).sort((left, right) => String(right.updated_at ?? '9').localeCompare(String(left.updated_at ?? '9')));
+  }
+
+  conversationConfig(id: string): ConversationConfig | undefined {
+    return this.conversations.get(id)?.config;
+  }
+
+  messages(id: string, limit?: number): BridgeMessage[] {
+    return this.require(id).router.messages(limit);
+  }
+
+  turns(id: string): TurnRecord[] {
+    return this.require(id).router.turns();
+  }
+
+  notice(id: string): string | undefined {
+    return this.require(id).notice;
+  }
+
+  messageById(id: string): BridgeMessage | undefined {
+    for (const { router } of this.conversations.values()) {
+      const message = router.message(id);
+      if (message !== undefined) return message;
+    }
+    return undefined;
+  }
+
+  // ---- the person ----
+
+  /** Record a chat message and start the turns it asks for. Returns as soon as it is stored. */
+  sendHuman(id: string, input: HumanInput): BridgeMessage {
+    const managed = this.require(id);
+    const known = input.id === undefined ? undefined : managed.router.message(input.id);
+    if (known !== undefined) return known;
+    const parsed = parseAudience(input.text);
+    const attached = input.dataBase64 !== undefined || input.files !== undefined;
+    if (parsed.text.trim() === '' && !attached) {
+      throw new RequestError(400, 'a message needs text after the device tag');
+    }
+    const message = managed.router.add({
+      ...input, conversationId: id, sender: 'human', text: parsed.text, rawText: input.text, audience: parsed.audience, channel: 'human',
+    });
+    this.resetAttendance(managed);
+    this.listen(managed, message);
+    const targets = parsed.audience === 'both' ? DEVICES : [parsed.audience];
+    const question = !attached && targets.includes(this.config.device) ? this.questions.get(id) : undefined;
+    const busy = targets.filter(device => managed.router.openTurns(device).length > 0 || (device === this.config.device && managed.binding.running));
+    const offered = question?.items.some(({ options = [] }) => options.some(({ label }) => label.toLowerCase() === message.text.trim().toLowerCase())) === true;
+    if (STOP.test(message.text) && busy.length > 0 && !offered) {
+      // Queued as a message, it would only be read when the work is done. The agents still learn of it afterwards.
+      for (const device of DEVICES) managed.router.addPending(device, message);
+      // An agent that was stopped too is not woken to hear that its task was.
+      if (parsed.audience === 'both') for (const turn of managed.router.openTurns('laptop')) managed.router.updateTurn(turn.messageId, 'laptop', { notify: false });
+      for (const device of busy) void this.interrupt(id, device).catch((error: unknown) => { this.setNotice(managed, errorText(error)); });
+      this.touch();
+      return message;
+    }
+    for (const device of DEVICES) {
+      // An agent that waits for an answer cannot read messages, so this one is the answer, and nothing for the other agent to do.
+      if (question !== undefined && device === this.config.device) question.answer(answerFrom(question.items, message.text));
+      else if (question === undefined && targets.includes(device)) this.requestTurn(managed, message, device, 'human', false);
+      else managed.router.addPending(device, message);
+    }
+    if (!targets.includes('desktop')) void this.flushDesktopContext(managed);
+    this.touch();
+    return message;
+  }
+
+  /** Ask again for a turn that failed, expired, or was stopped. */
+  retry(id: string, messageId: string, device: Device): TurnRecord {
+    const managed = this.require(id);
+    const turn = managed.router.turn(messageId, device);
+    if (turn === undefined) throw new RequestError(404, 'there is nothing to retry');
+    // A second tap must not send the task twice.
+    if (turn.retriedAs !== undefined) return managed.router.turn(turn.retriedAs, device) ?? turn;
+    if (isOpen(turn.state)) return turn;
+    const message = managed.router.message(messageId);
+    if (message === undefined) throw new RequestError(404, 'message not found');
+    // A new id lets the laptop tell a retry from a duplicate delivery.
+    const copy = managed.router.add({
+      ...message, id: randomUUID(), channel: message.channel ?? 'human', createdAt: new Date().toISOString(), audience: device,
+    });
+    managed.router.updateTurn(messageId, device, { retriedAs: copy.id });
+    this.requestTurn(managed, copy, device, turn.origin, turn.notify);
+    this.touch();
+    return managed.router.turn(copy.id, device)!;
+  }
+
+  /** Stop queued and running work. The desktop agent keeps what the person wrote to both and the laptop has yet to see. */
+  async interrupt(id: string, only?: Device, keepWaiting = false): Promise<void> {
+    const managed = this.require(id);
+    if (only !== 'laptop' && this.config.device === 'desktop' && (managed.binding.running || managed.router.openTurns('desktop').length > 0)) {
+      this.cancelLocal(managed);
+    }
+    if (only === 'desktop') return;
+    if (this.config.device === 'laptop') {
+      this.cancelLocal(managed);
+      return;
+    }
+    const open = managed.router.openTurns('laptop');
+    for (const turn of open.filter(item => item.state === 'queued' && !(keepWaiting && this.waitsForDesktop(managed, item)))) {
+      managed.router.updateTurn(turn.messageId, 'laptop', { state: 'cancelled', notified: true, detail: 'Stopped before it reached the laptop.' });
+    }
+    if (open.some(turn => turn.state !== 'queued')) {
+      if (this.client === undefined || this.link?.online !== true) throw new RequestError(409, 'The laptop is not connected, so its work could not be stopped.');
+      await this.client.interrupt(id);
+      void this.link.kick();
+    }
+    this.touch();
+  }
+
+  /** Bring the laptop up without giving it work. */
+  wakeLaptop(): void {
+    this.prewarmUntil = Date.now() + 10 * 60_000;
+    void this.link?.kick();
+    this.touch();
+  }
+
+  /** Free the laptop: stop its work, unload its model, and stop its bridge. */
+  async releaseLaptop(): Promise<void> {
+    this.prewarmUntil = 0;
+    for (const managed of this.conversations.values()) {
+      for (const turn of managed.router.openTurns('laptop').filter(item => item.state === 'queued')) {
+        managed.router.updateTurn(turn.messageId, 'laptop', { state: 'cancelled', notified: true, detail: 'The laptop was released.' });
+      }
+    }
+    if (this.client === undefined || this.link?.online !== true) throw new RequestError(409, 'The laptop is not connected.');
+    await this.client.release();
+    await this.link.kick();
+    await this.link.stopRemote();
+    this.peerModel = { state: 'none' };
+    this.touch();
+  }
+
+  // ---- permission requests ----
+
+  pendingApprovals(id: string): PendingApproval[] {
+    return [...this.approvals.values()].filter(item => item.conversationId === id)
+      .map(({ id: requestId, tool, reason, command, askedAt }) => ({ id: requestId, tool, reason, command, askedAt }));
+  }
+
+  answerApproval(id: string, requestId: string, allow: boolean): void {
+    const pending = this.approvals.get(requestId);
+    if (pending?.conversationId !== id) throw new RequestError(404, 'this request was already answered');
+    pending.answer(allow ? 'allowed-once' : 'rejected');
+  }
+
+  /**
+   * Offer a permission request in the chat as well as in the harness. Whoever
+   * answers first decides. Without this, an agent waiting for permission looks
+   * the same as one that is working.
+   */
+  private async shareApproval(request: ApprovalRequestEvent, next: () => Promise<ApprovalOutcome>): Promise<ApprovalOutcome> {
+    const managed = this.bySession(request.agent.id);
+    if (managed === undefined) return await next();
+    const id = randomUUID();
+    const answered = new AbortController();
+    const withdraw = request.signal === undefined ? answered.signal : AbortSignal.any([request.signal, answered.signal]);
+    // Closes the harness card when the chat answers first.
+    Reflect.set(request, 'signal', withdraw);
+    try {
+      return await new Promise<ApprovalOutcome>((resolve, reject) => {
+        const reminder = reminderOf(request);
+        this.approvals.set(id, {
+          id, conversationId: managed.config.id, tool: request.toolName, reason: reminder === undefined ? request.reason ?? '' : `Cancel the reminder “${reminder}”?`,
+          command: reminder === undefined ? describeCall(request) : '', askedAt: new Date().toISOString(), answer: resolve,
+        });
+        this.touch();
+        next().then(outcome => {
+          // Nobody can answer in the harness right now, so leave it to the chat.
+          if (outcome !== 'unavailable') resolve(outcome);
+        }, reject);
+        withdraw.addEventListener('abort', () => { resolve('cancelled'); }, { once: true });
+      });
+    } finally {
+      this.approvals.delete(id);
+      answered.abort();
+      this.touch();
+    }
+  }
+
+  /**
+   * Put a harness question in the chat too, as a message the person can simply
+   * reply to. The first answer wins. When the harness stops waiting, later
+   * replies are ordinary messages, which the agent reads next.
+   */
+  private async shareQuestion(request: QuestionRequestEvent, next: () => Promise<AskUserQuestionAnswer>): Promise<AskUserQuestionAnswer> {
+    const managed = request.agent === undefined ? undefined : this.bySession(request.agent.id);
+    if (managed === undefined) return await next();
+    const { id } = managed.config;
+    const { device } = this.config;
+    managed.router.add({ conversationId: id, sender: device, audience: 'human', channel: 'peer', ...questionMessage(request.questions) });
+    const answered = new AbortController();
+    const { signal } = request;
+    // Closes the harness card when the chat answers first.
+    Reflect.set(request, 'signal', signal === undefined ? answered.signal : AbortSignal.any([signal, answered.signal]));
+    try {
+      return await new Promise<AskUserQuestionAnswer>((resolve, reject) => {
+        this.questions.set(id, { items: request.questions, answer: resolve });
+        this.touch();
+        signal?.addEventListener('abort', () => { reject(signal.reason as Error); }, { once: true });
+        next().then(resolve, (error: unknown) => {
+          // Nobody can answer in the harness right now, so leave it to the chat.
+          if ((error as { code?: unknown } | undefined)?.code !== 'NO_PROVIDER') reject(error as Error);
+        });
+      });
+    } finally {
+      this.questions.delete(id);
+      answered.abort();
+      this.touch();
+    }
+  }
+
+  // ---- the desktop agent ----
+
+  /**
+   * A document from the person. It is kept like the files that agents hand
+   * over: it opens in the chat, and travels to the laptop with its message.
+   */
+  async sendDocument(id: string, input: HumanInput, name: string, data: Buffer): Promise<BridgeMessage> {
+    const { router } = this.require(id);
+    const messageId = input.id ?? randomUUID();
+    const known = router.message(messageId);
+    if (known !== undefined) return known;
+    const kept = inside(join(this.filesFolder(id), 'from-human'), messageId);
+    const file = safeName(name);
+    const path = inside(kept, file);
+    try {
+      await mkdir(kept, { recursive: true });
+      await writeFile(path, data);
+      return this.sendHuman(id, { ...input, id: messageId, files: { sources: [path], names: [file], items: [await describeFile(path, file)], kept } });
+    } catch (error: unknown) {
+      // Also when the chat was deleted meanwhile: its folder must not come back.
+      await rm(this.conversations.has(id) ? kept : this.filesFolder(id), { recursive: true, force: true });
+      throw error;
+    }
+  }
+
+  /** Give the laptop work on the desktop agent's behalf, unless it is already busy with this chat. */
+  async sendToLaptop(id: string, text: string, options: { mode?: 'steer' | 'queue' | undefined; files?: readonly string[] | undefined } = {}): Promise<SendResult> {
+    const { mode } = options;
+    const managed = this.require(id);
+    const body = parseAudience(text).text.trim();
+    if (body === '') throw new Error('the message is empty');
+    const [active] = this.laptopWork(id);
+    if (active !== undefined && mode === undefined) return { accepted: false, reason: 'busy', turn: active };
+    const limit = this.config.peer?.maxUnattendedTasks ?? 40;
+    if (managed.unattendedTasks >= limit) {
+      this.setNotice(managed, `Paused: the desktop agent gave the laptop ${limit} tasks without hearing from you. Send a message to continue.`);
+      return { accepted: false, reason: 'unattended', tasks: limit };
+    }
+    const sources = (options.files ?? []).map(path => resolve(managed.config.cwd, path));
+    // Copied now: the laptop gets what the agent meant to send, however late it answers, and the person can open it.
+    const messageId = randomUUID();
+    const kept = join(this.filesFolder(id), 'sent', messageId);
+    const files = sources.length === 0 ? undefined : await keepCopies(sources, kept);
+    // Another task may have been handed over while the files were copied.
+    const [running] = this.laptopWork(id);
+    if (running !== undefined && mode === undefined) {
+      await rm(kept, { recursive: true, force: true });
+      return { accepted: false, reason: 'busy', turn: running };
+    }
+    managed.unattendedTasks += 1;
+    const message = managed.router.add({
+      id: messageId, conversationId: id, sender: 'desktop', text: body, audience: 'laptop', channel: 'peer',
+      ...(files === undefined ? {} : { files: { ...files, names: files.items.map(item => item.name), kept } }),
+    });
+    this.requestTurn(managed, message, 'laptop', 'desktop', true, mode === 'steer' && running !== undefined ? 'steer' : 'turn');
+    this.touch();
+    return { accepted: true, turn: managed.router.turn(message.id, 'laptop')! };
+  }
+
+  /** Let the link make one pass, bounded, so a caller can report what happened to its message. */
+  async settleDelivery(id: string, messageId: string, timeoutMs = 8_000): Promise<TurnRecord> {
+    const managed = this.require(id);
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      this.link?.kick(),
+      new Promise<void>(resolve => { timer = setTimeout(resolve, timeoutMs); }),
+    ]);
+    clearTimeout(timer);
+    return managed.router.turn(messageId, 'laptop')!;
+  }
+
+  /**
+   * Wait for the laptop to finish work in this chat. Work the person asked for
+   * is adopted, so its result reaches the desktop agent even if this wait ends first.
+   */
+  async waitForLaptop(id: string, options: { timeoutMs: number; signal?: AbortSignal; agent?: Agent }): Promise<WaitResult> {
+    const managed = this.require(id);
+    for (const turn of this.laptopWork(id)) {
+      if (!turn.notify) managed.router.updateTurn(turn.messageId, 'laptop', { notify: true });
+    }
+    const deadline = Date.now() + options.timeoutMs;
+    let interrupted = false;
+    const unwatch = options.agent === undefined ? undefined : this.ctx.on('agent/inbox/inserted', ({ agent, message }) => {
+      if (agent.id !== options.agent?.id) return;
+      if (message.source.kind !== 'user') return;
+      interrupted = true;
+      this.touch();
+    });
+    managed.waiters += 1;
+    try {
+      for (;;) {
+        const seen = this.activityVersion;
+        const due = this.dueResults(managed);
+        if (due.length > 0) {
+          const reports = due.map(turn => this.report(managed, turn));
+          for (const turn of due) managed.router.updateTurn(turn.messageId, 'laptop', { notified: true });
+          return { status: 'finished', reports };
+        }
+        if (this.laptopWork(id).length === 0) return { status: 'nothing_running' };
+        if (interrupted) return { status: 'new_message' };
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) return { status: 'still_working' };
+        await this.waitForActivity(seen, remaining, options.signal);
+      }
+    } finally {
+      managed.waiters -= 1;
+      unwatch?.();
+    }
+  }
+
+  /** Copy a file or folder from the laptop into the calling session's workspace. */
+  async fetchFromLaptop(id: string, path: string, options: { to?: string | undefined; replace?: boolean | undefined; policy: WritePolicy | undefined }): Promise<FileEntry[]> {
+    const managed = this.require(id);
+    const { config } = managed;
+    if (!isAbsolute(path)) throw new Error('give the full path on the laptop');
+    if (this.client === undefined || this.link?.online !== true) throw new Error('the laptop is not connected');
+    const found = await this.client.list(path);
+    // Without a destination it is a working copy: it lives in the chat's own folder and goes away with the chat.
+    const own = join(this.filesFolder(id), 'from-laptop');
+    const parent = options.to === undefined ? own : dirname(resolve(config.cwd, options.to));
+    const policy = options.policy && { ...options.policy, additionalWritableRoots: [...options.policy.additionalWritableRoots ?? [], own] };
+    const name = options.to === undefined ? undefined : basename(resolve(config.cwd, options.to));
+    const copies = found.map(file => {
+      // The names come from the laptop. Whatever they say, everything stays in the one place that was asked for.
+      const [first, ...rest] = file.name.split('/');
+      const place = inside(parent, name ?? first!);
+      return { file, target: rest.length === 0 ? place : inside(place, rest.join('/')) };
+    });
+    for (const { target } of copies) {
+      await requireWritable(target, policy);
+      if (options.to !== undefined && options.replace !== true && await stat(target).then(() => true, () => false)) {
+        throw new Error(`${target} already exists. Choose another destination, or set replace to overwrite it.`);
+      }
+    }
+    for (const { file, target } of copies) await this.client.download(file.path, target);
+    if (options.to !== undefined) for (const { target } of copies) managed.binding.ownFiles.add(target);
+    return copies.map(({ file, target }) => ({ ...file, path: target }));
+  }
+
+  /** Files of this chat that an answer of the laptop agent names. What was sent to it is no news, unless it was changed. */
+  private async handedOver(managed: Managed, message: BridgeMessage): Promise<Handover | undefined> {
+    if (message.sender !== 'laptop' || message.kind !== 'text') return undefined;
+    const folder = this.filesFolder(managed.config.id);
+    const arrived = new Map<string, string>();
+    let queuedAt = '';
+    for (const item of [...managed.router.messages(500)].reverse()) {
+      if (item.sender === 'laptop') continue;
+      // What came along as context arrived together with the message after it.
+      queuedAt = managed.router.turn(item.id, 'laptop')?.queuedAt ?? queuedAt;
+      for (const name of item.files?.names ?? []) if (!arrived.has(name.toLowerCase())) arrived.set(name.toLowerCase(), queuedAt);
+    }
+    const own: FileEntry[] = [];
+    for (const file of await listFiles(folder, false).catch(() => [])) {
+      const name = file.name.slice(file.name.indexOf('/') + 1);
+      if (name === TRANSCRIPT) continue;
+      const since = arrived.get(name.toLowerCase());
+      // File times and the clock differ by some milliseconds, and no agent changes a file within a second.
+      if (since === undefined || (await stat(file.path)).mtimeMs > Date.parse(since) + 1_000) own.push({ ...file, name });
+    }
+    const files = namedIn(message.text, own);
+    if (files.length === 0) return undefined;
+    return { folder, items: await Promise.all(files.map(({ path, name }) => describeFile(path, name))) };
+  }
+
+  /** Copy what the laptop agent handed over, so it opens at once and stays while the laptop is off. */
+  private async pull(client: PeerClient, message: BridgeMessage): Promise<void> {
+    const { kept, remote, items = [] } = message.files ?? {};
+    if (kept === undefined || remote === undefined) return;
+    for (const { name } of items) {
+      const target = inside(kept, name);
+      if (!this.conversations.has(message.conversationId)) return;
+      if (!existsSync(target)) await client.download(join(remote, name), target);
+    }
+  }
+
+  /**
+   * Keep a copy of the desktop agent's own files that it presented or that its
+   * message names, for the person to open: those it wrote with a tool, and those in its workspace
+   * or among the temporary files that changed during this turn, whatever made
+   * them. So a picture that only the chat needs leaves nothing behind.
+   */
+  private async attachOwnFiles(managed: Managed, message: BridgeMessage): Promise<void> {
+    if (this.config.device !== 'desktop') return; // The laptop's files travel with its messages.
+    try {
+      const { binding, config: { cwd } } = managed;
+      const places = [cwd, tmpdir()].map(place => `${resolve(place).toLowerCase()}${sep}`);
+      const text = [message.text, ...binding.takePresented()].join('\n');
+      const named = pathsIn(message.text).map(path => resolve(path)).filter(path => places.some(place => path.toLowerCase().startsWith(place)));
+      const found = (await Promise.all([...new Set([...binding.ownFiles, ...named])].map(async path => {
+        const info = await stat(path).catch(() => undefined);
+        const own = info?.isFile() === true && (binding.ownFiles.has(path) || info.mtimeMs >= binding.turnStartedAt - 1_000);
+        return own ? [{ path, name: basename(path), size: info.size }] : [];
+      }))).flat();
+      const files = namedIn(text, found).filter((file, index, all) => all.findIndex(other => other.name.toLowerCase() === file.name.toLowerCase()) === index);
+      if (files.length === 0) return;
+      const kept = join(this.filesFolder(managed.config.id), 'from-desktop', message.id);
+      const { items } = await keepCopies(files.map(file => file.path), kept);
+      managed.router.attach(message.id, { sources: [], names: items.map(item => item.name), items, kept });
+      this.touch();
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`could not attach a file to the chat: ${errorText(error)}`);
+    }
+  }
+
+  /** One file of a message, for the person to open. */
+  async attachment(messageId: string, index: number): Promise<Attachment & { path: string; mime: string }> {
+    const message = this.messageById(messageId);
+    const files = message?.files;
+    const item = files?.items?.[index];
+    if (files?.kept === undefined || item === undefined) throw new RequestError(404, 'file not found');
+    const path = inside(files.kept, item.name);
+    // Not copied yet, for example because the connection broke.
+    if (files.remote !== undefined && this.client !== undefined && this.link?.online === true) await this.pull(this.client, message!).catch(() => undefined);
+    const { size } = await stat(path).catch(() => { throw new RequestError(404, 'this file is no longer there'); });
+    return { ...item, path, size, mime: (await inspectFile(path)).mime };
+  }
+
+  /** The file policy of an agent's session, when this harness confines files. */
+  writePolicy(agent: Agent): WritePolicy | undefined {
+    const service = (this.ctx as { get(name: string): unknown }).get('sandboxPolicy') as { resolve(input: { session: Agent['session'] }): WritePolicy } | undefined;
+    return service?.resolve({ session: agent.session });
+  }
+
+  lastReport(id: string): LaptopReport | undefined {
+    const managed = this.require(id);
+    const turn = managed.router.turns('laptop').filter(item => !isOpen(item.state)).at(-1);
+    return turn === undefined ? undefined : this.report(managed, turn);
+  }
+
+  /** Mark finished laptop turns as already known to the desktop agent. */
+  acknowledgeResults(id: string): LaptopReport[] {
+    const managed = this.require(id);
+    return this.dueResults(managed).map(turn => {
+      managed.router.updateTurn(turn.messageId, 'laptop', { notified: true });
+      return this.report(managed, turn);
+    });
+  }
+
+  // ---- either agent, to the person ----
+
+  /**
+   * Post to the person in the chat. It never starts a turn on the other
+   * device, which only keeps it as context for its own next turn, exactly as
+   * it does with a message the person aimed at someone else.
+   */
+  messageHuman(id: string, text: string): BridgeMessage {
+    const { device } = this.config;
+    const managed = this.require(id);
+    const message = managed.router.add({ conversationId: id, sender: device, text, audience: 'human', channel: 'peer' });
+    managed.router.addPending(otherDevice(device), message);
+    void this.attachOwnFiles(managed, message);
+    this.touch();
+    return message;
+  }
+
+  // ---- presence and activity ----
+
+  async presence(): Promise<Presence> {
+    if (this.config.device === 'desktop' && this.gate !== undefined && Date.now() - this.localModel.readAt > 3_000) {
+      this.localModel = { status: this.localModel.status, readAt: Date.now() };
+      this.localModel.status = await this.gate.status();
+    }
+    const all = [...this.conversations.values()];
+    const link: LinkStatus = this.link?.status
+      ?? { state: 'offline', since: new Date(0).toISOString(), detail: 'No laptop is configured.' };
+    return {
+      desktop: {
+        model: this.localModel.status,
+        working: all.some(({ binding, router }) => binding.running || router.openTurns('desktop').length > 0),
+      },
+      laptop: {
+        ...link,
+        model: link.state === 'online' ? this.peerModel : { state: 'none' },
+        working: link.state === 'online' && all.some(({ router }) => router.openTurns('laptop').some(turn => turn.state !== 'queued')),
+      },
+    };
+  }
+
+  /** Resolve when something changes after `since`, or on timeout or cancellation. */
+  async waitForActivity(since: number, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+    if (this.activityVersion !== since || this.disposed) return;
+    signal?.throwIfAborted();
+    await new Promise<void>((resolve, reject) => {
+      const finish = (): void => {
+        clearTimeout(timer);
+        this.activityWaiters.delete(finish);
+        signal?.removeEventListener('abort', abort);
+        resolve();
+      };
+      const abort = (): void => {
+        finish();
+        reject(signal?.reason instanceof Error ? signal.reason : new Error('wait aborted'));
+      };
+      const timer = setTimeout(finish, Math.min(timeoutMs, 2 ** 31 - 1));
+      this.activityWaiters.add(finish);
+      signal?.addEventListener('abort', abort, { once: true });
+    });
+  }
+
+  // ---- peer endpoints, served by the laptop ----
+
+  /** Durably accept one delivery and answer it in the background. Safe to repeat. */
+  async acceptTurn(delivery: TurnDelivery): Promise<TurnRecord> {
+    if (this.config.device !== 'laptop') throw new Error('only the laptop accepts turns');
+    // The desktop keeps the task and starts this harness again for it.
+    if (this.retiring) throw new RequestError(503, 'the laptop agent is stopping');
+    const managed = await this.ensurePeerConversation(delivery.conversation);
+    const { router } = managed;
+    const known = router.turn(delivery.message.id, 'laptop');
+    if (known !== undefined) return known;
+    const { id } = delivery.conversation;
+    const folder = this.filesFolder(id);
+    for (const item of delivery.context) {
+      // What is here already is only repeated because a reply got lost.
+      if (router.message(item.id) !== undefined) continue;
+      const { dataBase64: _media, ...context } = this.fromWire(item);
+      const names = [...delivery.context_files?.[item.id] ?? [], ...await this.saveMedia(id, item)];
+      router.addPending('laptop', router.add({ ...context, ...(names.length === 0 ? {} : { files: { sources: [], names, folder } }) }));
+    }
+    const media = await this.saveMedia(id, delivery.message);
+    const message = router.add({ ...this.fromWire(delivery.message), files: { sources: [], names: [...delivery.files ?? [], ...media], folder } });
+    const turn = router.openTurn({
+      messageId: message.id, device: 'laptop', origin: delivery.origin, mode: delivery.mode,
+      notify: delivery.origin === 'desktop', state: 'preparing',
+    });
+    // The desktop hears of this task from now on and never sends it again, so it starts even when the disk refuses it
+    // for the moment. The housekeeping repeats the write.
+    await managed.store.flush().catch((error: unknown) => { this.ctx.logger.warn(`a task is not saved yet: ${errorText(error)}`); });
+    this.startLocalTurn(managed, message);
+    this.touch();
+    return turn;
+  }
+
+  /** Tell the running agent what was said meanwhile. This never starts a turn. */
+  async inform(conversationId: string, messages: readonly WireMessage[]): Promise<void> {
+    const managed = this.conversations.get(conversationId);
+    if (managed === undefined) throw new RequestError(404, 'unknown conversation');
+    const context = messages.filter(({ id }) => managed.router.message(id) === undefined).map(message => managed.router.add(this.fromWire(message)));
+    if (!await managed.binding.inject(context)) for (const message of context) managed.router.addPending('laptop', message);
+  }
+
+  /** Store one uploaded file in its chat's folder. */
+  async receiveFile(conversationId: string, name: string, body: IncomingMessage): Promise<void> {
+    if (!/^[A-Za-z0-9._-]+$/.test(conversationId)) throw new RequestError(400, 'conversation is required');
+    await storeFile(body, inside(this.filesFolder(conversationId), name));
+  }
+
+  /** A picture or recording as a file too: this device's model may not see or hear, but its tools can read files. */
+  private async saveMedia(conversationId: string, message: WireMessage): Promise<string[]> {
+    if (message.data_base64 === undefined || (message.kind !== 'image' && message.kind !== 'audio')) return [];
+    const type = /^[a-z]+\/(?:x-)?([a-z0-9]{2,5})\b/i.exec(message.mime ?? '')?.[1]?.toLowerCase() ?? 'bin';
+    const name = `${message.kind === 'image' ? 'photo' : 'recording'}-${message.id.replaceAll(/[^\w-]/g, '').slice(0, 8)}.${type === 'jpeg' ? 'jpg' : type}`;
+    const folder = this.filesFolder(conversationId);
+    await mkdir(folder, { recursive: true });
+    await writeFile(inside(folder, name), Buffer.from(message.data_base64, 'base64'));
+    return [name];
+  }
+
+  private filesFolder(conversationId: string): string {
+    return join(this.config.receivedFilesDir ?? join(this.config.dataDir, 'files'), conversationId.slice(0, 8));
+  }
+
+  async syncForPeer(request: SyncRequest): Promise<SyncResponse> {
+    for (const { conversation_id, message_id } of request.ack_turns) {
+      this.conversations.get(conversation_id)?.router.updateTurn(message_id, 'laptop', { notified: true });
+    }
+    const messages: WireMessage[] = [];
+    const turns: Array<{ conversation_id: string; turn: TurnRecord }> = [];
+    for (const [id, managed] of this.conversations) {
+      const { router } = managed;
+      router.acknowledge('desktop', request.ack_messages);
+      // First the turns, then the messages: a task that ends while files are looked up must not arrive without its answer.
+      turns.push(...router.turns('laptop')
+        .filter(turn => isOpen(turn.state) || !turn.notified)
+        .map(turn => ({ conversation_id: id, turn })));
+      for (const message of router.pending('desktop')) {
+        // A file that is in use or just vanished must not hold up the answer, and with it everything else.
+        const files = await this.handedOver(managed, message).catch(() => undefined);
+        messages.push({ ...toWire(message), ...(files === undefined ? {} : { files }) });
+      }
+    }
+    return { protocol: PROTOCOL, model: await this.gate?.status() ?? { state: 'ready' }, messages, turns };
+  }
+
+  prepareModel(): void {
+    // Nobody would be left to unload it.
+    if (this.retiring) throw new RequestError(503, 'the laptop agent is stopping');
+    void this.gate?.ensure().then(() => { this.touch(); }, error => { this.ctx.logger.warn(`model preload failed: ${errorText(error)}`); });
+  }
+
+  async releaseModel(): Promise<void> {
+    for (const managed of this.conversations.values()) this.cancelLocal(managed);
+    await this.gate?.release?.();
+    this.touch();
+  }
+
+  // ---- approval-gated commands ----
+
+  createCommand(id: string, input: CommandRequestInput): BridgeMessage {
+    const message = this.require(id).router.createCommand({
+      ...(input.id === undefined ? {} : { id: input.id }),
+      conversationId: id,
+      sender: 'desktop',
+      text: '',
+      command: { command: input.command, tier: input.tier, shell: input.shell, timeout: input.timeout ?? 120, approval: 'pending' },
+    });
+    this.touch();
+    return message;
+  }
+
+  async approveCommand(id: string, messageId: string): Promise<BridgeMessage> {
+    const { router } = this.require(id);
+    const message = router.approveCommand(messageId);
+    if (!router.hasResponded('laptop', messageId)) {
+      if (this.client === undefined) throw new Error('command peer is not configured');
+      await this.client.command(message);
+      router.markResponded('laptop', messageId);
+    }
+    this.touch();
+    return message;
+  }
+
+  denyCommand(id: string, messageId: string): BridgeMessage {
+    const message = this.require(id).router.denyCommand(messageId);
+    this.touch();
+    return message;
+  }
+
+  /** Run one approved command from the administrator, once. */
+  async executeCommand(wire: WireMessage): Promise<BridgeMessage> {
+    if (wire.sender !== 'desktop' || this.config.device !== 'laptop') throw new Error('command sender does not match the admin peer');
+    if (wire.command?.approval !== 'approved') throw new Error('command is not approved');
+    const managed = this.require(wire.conversation_id);
+    const { router } = managed;
+    const resultId = `result-${wire.id}`;
+    const known = router.message(resultId);
+    if (known !== undefined) return known;
+    if (this.begun.has(wire.id)) throw new RequestError(409, 'this command is already running');
+    this.begun.add(wire.id);
+    const message = router.recordCommand({ ...this.fromWire(wire), command: wire.command, status: 'pending' });
+    const result = await this.runShell(managed, message.command!);
+    router.completeCommand(wire.id, result);
+    const text = [result.stdout, result.stderr, result.error].filter(Boolean).join('\n') || JSON.stringify(result);
+    const answer = router.add({
+      id: resultId, conversationId: wire.conversation_id, sender: 'laptop', kind: 'result', text, channel: 'command', replyTo: wire.id, result,
+    });
+    router.addPending('desktop', answer);
+    this.touch();
+    return answer;
+  }
+
+  // ---- turns on this device ----
+
+  private requestTurn(
+    managed: Managed, message: BridgeMessage, device: Device, origin: TurnRecord['origin'], notify: boolean, mode?: TurnRecord['mode'],
+  ): void {
+    // A person's message mid-task is usually a correction, so it joins the running turn.
+    const joins = managed.router.openTurns(device).length > 0;
+    managed.router.openTurn({ messageId: message.id, device, origin, notify, mode: mode ?? (joins ? 'steer' : 'turn') });
+    if (device === this.config.device) this.startLocalTurn(managed, message);
+    else void this.link?.kick();
+  }
+
+  /** Write down what a recording says, when this harness can listen. The agents cannot. */
+  private listen(managed: Managed, { id, kind, dataBase64 }: BridgeMessage): void {
+    const speech = this.ctx.get('speechToText');
+    if (kind !== 'audio' || dataBase64 === undefined || speech === undefined) return;
+    const work = async (): Promise<void> => {
+      const { text } = await speech.transcribe(speech.resolve({ audio: Buffer.from(dataBase64, 'base64') }), AbortSignal.timeout(LISTENING_MS));
+      if (text.trim() !== '') managed.router.hear(id, text.trim());
+    };
+    // Without the words the agent gets the recording itself.
+    this.hearing.set(id, work().catch((error: unknown) => { this.ctx.logger.warn(`could not write down a recording: ${errorText(error)}`); }).finally(() => {
+      this.hearing.delete(id);
+      this.touch();
+      void this.flushDesktopContext(managed);
+      void this.link?.kick();
+    }));
+  }
+
+  /** What this device's own agent is told of messages that were not for it. */
+  private async ownContext(managed: Managed, messages: readonly BridgeMessage[]): Promise<BridgeMessage[]> {
+    const path = join(this.filesFolder(managed.config.id), TRANSCRIPT);
+    // The laptop gets this file from the desktop, together with context that is already short enough.
+    if (this.config.device === 'laptop') return recentContext(messages, existsSync(path) ? path : undefined, MAX_CONTEXT_CHARS * 1.5).told;
+    const { told, cut } = recentContext(messages, path);
+    if (cut) await this.writeTranscript(managed);
+    return told;
+  }
+
+  private async writeTranscript({ config, router }: Managed): Promise<FileEntry> {
+    const path = join(this.filesFolder(config.id), TRANSCRIPT);
+    const chat = router.history().map(({ createdAt, sender, audience, text, heard = '', files }) => [
+      `--- ${new Date(createdAt).toLocaleString('sv-SE')}, ${sender} to ${audience}`, text, heard, (files?.names ?? []).map(name => `[File: ${name}]`).join('\n'),
+    ].filter(Boolean).join('\n')).join('\n\n');
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, chat);
+    return { path, name: TRANSCRIPT, size: Buffer.byteLength(chat) };
+  }
+
+  /** What a device has not been told yet. A recording waits for its words. */
+  private toTell(router: ConversationRouter, device: Device): BridgeMessage[] {
+    return router.pending(device).filter(message => !this.hearing.has(message.id));
+  }
+
+  private startLocalTurn(managed: Managed, message: BridgeMessage): void {
+    managed.chain = managed.chain
+      .then(() => this.runLocalTurn(managed, message))
+      .catch(error => { this.ctx.logger.warn(`turn failed: ${errorText(error)}`); });
+  }
+
+  private async runLocalTurn(managed: Managed, message: BridgeMessage): Promise<void> {
+    const { device } = this.config;
+    const { router, binding } = managed;
+    const open = (): boolean => !this.disposed && isOpen(router.turn(message.id, device)?.state ?? 'cancelled');
+    if (!open()) return;
+    const loading = this.gate !== undefined && (await this.gate.status()).state !== 'ready';
+    if (!open()) return;
+    router.updateTurn(message.id, device, { state: 'preparing', detail: loading ? PREPARING_MODEL : '' });
+    this.touch();
+    try {
+      const selection = await this.selectModel(managed);
+      await this.hearing.get(message.id);
+      await binding.ensure();
+      const context = this.toTell(router, device);
+      const told = await this.ownContext(managed, context);
+      // The turn may have been stopped while the model was loading or the session was being opened.
+      if (!open()) return;
+      const turn = router.turn(message.id, device)!;
+      managed.lastOrigin = { origin: turn.origin, notify: turn.notify };
+      await binding.submit({
+        message: router.message(message.id) ?? message, context: told, selection, steer: message.sender === 'human' || turn.mode === 'steer',
+      });
+      router.acknowledge(device, context.map(item => item.id));
+      router.updateTurn(message.id, device, { detail: 'Waiting for the agent.' });
+    } catch (error: unknown) {
+      // When the harness is stopping, the next one reports the turn as interrupted.
+      if (this.disposed) return;
+      this.finishLocalTurn(managed, [message.id], { state: 'failed', detail: errorText(error) });
+    }
+    this.touch();
+  }
+
+  /** The local model to answer with, or undefined when this session runs on another provider. */
+  private async selectModel(managed: Managed): Promise<ModelSelection | undefined> {
+    if (this.gate === undefined || await this.usesOtherProvider(managed)) return undefined;
+    return await this.gate.ensure();
+  }
+
+  /** Whether the person pointed this desktop session at a provider the bridge does not manage. */
+  private async usesOtherProvider(managed: Managed): Promise<boolean> {
+    const local = this.config.desktopModel?.provider;
+    if (local === undefined) return false;
+    const chosen = await managed.binding.provider();
+    return chosen !== undefined && chosen !== '' && chosen !== local;
+  }
+
+  private cancelLocal(managed: Managed): void {
+    const { device } = this.config;
+    // Turns still loading a model have no harness turn to abort.
+    const waiting = managed.router.openTurns(device).filter(turn => turn.state === 'preparing' || turn.state === 'queued');
+    managed.binding.cancel();
+    this.finishLocalTurn(managed, waiting.map(turn => turn.messageId), { state: 'cancelled', detail: 'Stopped before finishing.' });
+    this.touch();
+  }
+
+  private finishLocalTurn(
+    managed: Managed, messageIds: readonly string[], patch: Pick<TurnRecord, 'state'> & Partial<Pick<TurnRecord, 'detail' | 'settlementId'>>,
+  ): void {
+    const { device } = this.config;
+    for (const id of messageIds) {
+      // The laptop's outcome still has to reach the desktop; the desktop's own needs no messenger.
+      managed.router.updateTurn(id, device, { detail: '', ...patch, notified: device === 'desktop' });
+    }
+  }
+
+  /**
+   * The laptop's agent goes on by itself, for example because a background job ended. That is work like any other: the
+   * desktop must not give it another chat's task meanwhile, the person can stop it, and it may not turn itself off.
+   */
+  private openFollowUp({ config, router, lastOrigin }: Managed, turn: string, startedBy: string | undefined): string | undefined {
+    const { device } = this.config;
+    if (device !== 'laptop') return undefined;
+    const { origin, notify } = (startedBy === undefined ? undefined : router.turn(startedBy, device)) ?? lastOrigin;
+    const messageId = `${config.sessionId}.followup.${turn}`;
+    router.openTurn({ messageId, device, origin, notify, state: 'working', ...(startedBy === undefined ? {} : { follows: startedBy }) });
+    this.touch();
+    return messageId;
+  }
+
+  private onSettled(managed: Managed, settled: SettledTurn): void {
+    const { device } = this.config;
+    const { router, config } = managed;
+    const { messageIds } = settled;
+    if (messageIds.length === 0 && settled.text === '') return;
+    let settlementId: string | undefined;
+    if (settled.text !== '') {
+      const asked = settled.messageIds.at(-1);
+      const message = router.add({
+        id: `${config.sessionId}.settled.${settled.turn}${settled.part === undefined ? '' : `.${settled.part}`}`,
+        conversationId: config.id,
+        sender: device,
+        text: settled.text,
+        channel: 'settlement',
+        ...(asked === undefined ? {} : { replyTo: asked }),
+      });
+      settlementId = message.id;
+      router.addPending(otherDevice(device), message);
+      managed.attaching = this.attachOwnFiles(managed, message);
+    }
+    // An agent is told that an answer was empty. A person would see nothing at all, unless the agent wrote to them meanwhile.
+    const silent = settled.outcome !== 'completed' || settlementId !== undefined ? [] : messageIds.filter(id => router.message(id)?.sender === 'human'
+      && !router.messages(50).some(item => item.sender === device && item.audience === 'human' && item.createdAt >= (router.turn(id, device)?.startedAt ?? '')));
+    this.finishLocalTurn(managed, silent, { state: 'failed', detail: 'It finished without an answer.' });
+    this.finishLocalTurn(managed, messageIds.filter(id => !silent.includes(id)), {
+      state: settled.outcome,
+      ...(settled.detail === undefined ? {} : { detail: settled.detail }),
+      ...(settlementId === undefined ? {} : { settlementId }),
+    });
+    this.touch();
+    // The laptop may have waited for this answer.
+    if (this.laptopNeeded()) void this.link?.kick();
+  }
+
+  private sweepDropped(managed: Managed): void {
+    const dropped = managed.binding.sweepDropped()
+      .filter(id => isOpen(managed.router.turn(id, this.config.device)?.state ?? 'cancelled'));
+    if (dropped.length === 0) return;
+    this.finishLocalTurn(managed, dropped, { state: 'cancelled', detail: 'Dropped when the agent was stopped.' });
+    this.touch();
+  }
+
+  private localPass(): void {
+    for (const managed of this.conversations.values()) {
+      this.sweepDropped(managed);
+      // Normally nothing is owed; this catches up after a write that Windows refused.
+      managed.store.flush().catch((error: unknown) => { this.ctx.logger.warn(`a chat is not saved yet: ${errorText(error)}`); });
+    }
+    if (this.registryOwed) this.writeRegistry().catch((error: unknown) => { this.ctx.logger.warn(`the list of chats is not saved yet: ${errorText(error)}`); });
+    if (this.config.device === 'desktop') this.sweep();
+    if (this.config.idle !== undefined && !this.retiring) void this.retireWhenIdle(this.config.idle);
+  }
+
+  /** Whether an agent here has something left to do, such as a reminder that waits in the background. */
+  private hasWork(): boolean {
+    const jobs = this.ctx.get('jobs');
+    return [...this.conversations.values()].some(({ config, router }) => router.openTurns(this.config.device).length > 0
+      || jobs?.list(brandString<SessionId>(config.sessionId)).some(job => job.finishedAt === undefined) === true);
+  }
+
+  /** Make this an ordinary computer again after a quiet while. The desktop starts the agent when it is needed. */
+  private async retireWhenIdle({ minutes, stopScript, keepModelWhile = [] }: IdleConfig): Promise<void> {
+    if (this.hasWork()) this.usedAt = Date.now();
+    if (Date.now() - this.usedAt < minutes * 60_000) return;
+    this.retiring = true;
+    try {
+      await this.gate?.releaseOwn?.(keepModelWhile);
+      await Promise.all([...this.conversations.values()].map(managed => managed.store.flush()));
+      this.ctx.logger.info(`stopping after ${minutes} minutes without work`);
+      await runScript(this.ctx.get('shell'), stopScript, [], 60_000, 'stop script');
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`could not stop while idle: ${errorText(error)}`);
+    } finally {
+      this.retiring = false;
+      this.usedAt = Date.now();
+    }
+  }
+
+  // ---- desktop side of the link ----
+
+  private laptopNeeded(): boolean {
+    if (Date.now() < this.prewarmUntil) return true;
+    return [...this.conversations.values()].some(({ router }) => router.openTurns('laptop').length > 0);
+  }
+
+  private async exchange(): Promise<void> {
+    const client = this.client!;
+    const ackMessages = this.ackMessages;
+    const ackTurns = this.ackTurns;
+    const response = await client.sync({ ack_messages: ackMessages, ack_turns: ackTurns });
+    this.laptopSeenAt = Date.now();
+    this.ackMessages = [];
+    this.ackTurns = [];
+    if (JSON.stringify(this.peerModel) !== JSON.stringify(response.model)) {
+      this.peerModel = response.model;
+      this.touch();
+    }
+    // Answers first: a finished turn refers to its answer.
+    const pulls: Array<Promise<void>> = [];
+    for (const wire of response.messages) {
+      const message = this.applyPeerMessage(wire);
+      if (message?.files !== undefined) pulls.push(this.pull(client, message));
+      this.ackMessages.push(wire.id);
+    }
+    // Usually done in a moment, and then the desktop agent can read them at once. Large ones keep copying.
+    if (pulls.length > 0) {
+      const copied = Promise.all(pulls).catch((error: unknown) => { this.ctx.logger.warn(`could not copy a file the laptop handed over: ${errorText(error)}`); });
+      await Promise.race([copied, new Promise<void>(resolve => { setTimeout(resolve, 3_000).unref(); })]);
+    }
+    const reported = new Set<string>();
+    let stopping = false;
+    for (const { conversation_id, turn } of response.turns) {
+      reported.add(turn.messageId);
+      // Stopped or given up here while it was being handed over, so nobody has told the laptop yet.
+      const known = this.conversations.get(conversation_id)?.router.turn(turn.messageId, 'laptop');
+      if (isOpen(turn.state) && known !== undefined && !isOpen(known.state)) {
+        await client.interrupt(conversation_id);
+        stopping = true;
+      }
+      this.applyPeerTurn(conversation_id, turn);
+      if (!isOpen(turn.state)) this.ackTurns.push({ conversation_id, message_id: turn.messageId });
+    }
+    await this.forgetDeleted(client);
+    this.failForgottenTurns(reported);
+    await this.informLaptop(client);
+    // Results must be on disk before the laptop is told it can forget them.
+    await Promise.all([...this.conversations.values()].map(managed => managed.store.flush()));
+    // A message that waits for the desktop's answer should not wait for the model afterwards.
+    const waiting = [...this.conversations.values()].some(({ router }) => router.openTurns('laptop').some(turn => turn.state === 'queued'));
+    if ((waiting || Date.now() < this.prewarmUntil) && response.model.state === 'none') await client.prepare();
+    if (response.model.state === 'ready') this.prewarmUntil = 0;
+    // The laptop does one thing at a time, so what it was just told to stop ends first.
+    if (!stopping) await this.deliverQueued(client);
+  }
+
+  /** The desktop has answered a message to both, and the laptop is still working on it. So that it need not say the same. */
+  private async informLaptop(client: PeerClient): Promise<void> {
+    for (const { config, router } of this.conversations.values()) {
+      const working = new Set(router.openTurns('laptop').filter(turn => turn.state === 'working').map(turn => turn.messageId));
+      const answers = router.pending('laptop').filter(message => message.sender === 'desktop' && message.replyTo !== undefined
+        && working.has(message.replyTo) && router.message(message.replyTo)?.audience === 'both');
+      if (answers.length === 0) continue;
+      try {
+        await client.inform(config.id, answers);
+      } catch (error: unknown) {
+        // Then it is told with its next task, as always.
+        if (!(error instanceof PeerRejectedError)) throw error;
+        continue;
+      }
+      router.acknowledge('laptop', answers.map(message => message.id));
+    }
+  }
+
+  private async forgetDeleted(client: PeerClient): Promise<void> {
+    for (const id of [...this.deleted]) {
+      if (this.config.conversations.some(conversation => conversation.id === id)) continue;
+      try {
+        await client.forget(id);
+      } catch (error: unknown) {
+        // A laptop that refuses will refuse again; one that dropped off is asked again later.
+        if (!(error instanceof PeerRejectedError)) throw error;
+      }
+      await this.writeDeleted(id);
+      this.deleted.delete(id);
+    }
+  }
+
+  private applyPeerMessage(wire: WireMessage): BridgeMessage | undefined {
+    const managed = this.conversations.get(wire.conversation_id);
+    if (managed === undefined) return undefined;
+    const { router } = managed;
+    const answersCommand = wire.kind === 'result' && wire.reply_to !== undefined && router.message(wire.reply_to)?.kind === 'command';
+    // The laptop may never originate commands, human messages, or unclassified output.
+    if (wire.sender !== 'laptop' || wire.command !== undefined || wire.kind === 'command'
+      || !(wire.channel === 'peer' || wire.channel === 'settlement' || answersCommand)) {
+      this.ctx.logger.warn(`rejected unsafe laptop message ${wire.id}`);
+      return undefined;
+    }
+    if (router.message(wire.id) !== undefined) return undefined;
+    const handover = handoverFrom(wire);
+    const message = router.add({
+      ...this.fromWire(wire),
+      ...(handover === undefined ? {} : { files: {
+        sources: [], names: handover.items.map(item => item.name), items: handover.items,
+        kept: join(this.filesFolder(managed.config.id), 'from-laptop', wire.id), remote: handover.folder,
+      } }),
+    });
+    if (answersCommand) router.completeCommand(wire.reply_to!, wire.result ?? { stdout: wire.text, stderr: '', exitCode: 0 });
+    // A result the desktop agent is waiting for arrives through its own notice instead.
+    const asked = wire.channel === 'settlement' && wire.reply_to !== undefined ? router.turn(wire.reply_to, 'laptop') : undefined;
+    if (asked?.notify !== true) router.addPending('desktop', message);
+    void this.flushDesktopContext(managed);
+    this.touch();
+    return message;
+  }
+
+  private applyPeerTurn(conversationId: string, incoming: TurnRecord): void {
+    const router = this.conversations.get(conversationId)?.router;
+    if (router === undefined) return;
+    const known = router.turn(incoming.messageId, 'laptop')
+      ?? router.openTurn({
+        // It may only wake the desktop agent when it completes a task of that agent, whatever the laptop says.
+        messageId: incoming.messageId, device: 'laptop', origin: incoming.origin, mode: incoming.mode, state: 'working',
+        notify: typeof incoming.follows === 'string' && router.turn(incoming.follows, 'laptop')?.notify === true,
+      });
+    // Already closed here, for example written off as lost or stopped by the person.
+    if (!isOpen(known.state) && (known.notified || isOpen(incoming.state))) return;
+    const { state, detail, startedAt, finishedAt, settlementId, progress } = incoming;
+    const changed = known.state !== state || known.detail !== detail
+      || known.progress?.steps !== progress?.steps || known.progress?.tool !== progress?.tool
+      || known.progress?.lastActivityAt !== progress?.lastActivityAt;
+    if (!changed) return;
+    router.updateTurn(incoming.messageId, 'laptop', {
+      ...(known.state === state && known.detail === detail ? {} : { state, detail: detail ?? '' }),
+      ...(startedAt === undefined || known.startedAt === startedAt ? {} : { startedAt }),
+      ...(finishedAt === undefined ? {} : { finishedAt }),
+      ...(settlementId === undefined ? {} : { settlementId }),
+      ...(progress === undefined ? {} : { progress }),
+    });
+    this.touch();
+  }
+
+  /** The laptop no longer knows a turn it accepted, so its state was reset. Two passes rule out a race. */
+  private failForgottenTurns(reported: ReadonlySet<string>): void {
+    for (const { router } of this.conversations.values()) {
+      for (const turn of router.openTurns('laptop')) {
+        if (turn.state === 'queued' || reported.has(turn.messageId)) {
+          this.missing.delete(turn.messageId);
+          continue;
+        }
+        const passes = (this.missing.get(turn.messageId) ?? 0) + 1;
+        this.missing.set(turn.messageId, passes);
+        if (passes < 3) continue;
+        this.missing.delete(turn.messageId);
+        router.updateTurn(turn.messageId, 'laptop', { state: 'interrupted', detail: 'The laptop has no record of this task.' });
+        this.touch();
+      }
+    }
+  }
+
+  /** What the laptop is doing in a chat, or will do next. A message that waits for the desktop's own answer is not among it. */
+  laptopWork(id: string): TurnRecord[] {
+    const managed = this.require(id);
+    return managed.router.openTurns('laptop').filter(turn => !this.waitsForDesktop(managed, turn));
+  }
+
+  /** The desktop leads: a message to both reaches the laptop together with that answer, so that the two never do the same work. */
+  private waitsForDesktop({ router, binding }: Managed, turn: TurnRecord): boolean {
+    const own = router.turn(turn.messageId, 'desktop');
+    if (turn.state !== 'queued' || own === undefined || !isOpen(own.state)) return false;
+    // A correction of what the laptop was already doing by itself reaches it at once.
+    if (router.openTurns('laptop').some(item => item.state !== 'queued' && item.queuedAt < turn.queuedAt && router.message(item.messageId)?.audience !== 'both')) return false;
+    return Date.now() - Date.parse(turn.queuedAt) < (binding.running ? LEAD_MS : this.config.peer?.desktopFirstMs ?? 20_000);
+  }
+
+  /**
+   * While answering a message to both, the desktop agent gave the laptop a task that is not done yet. Its answer so far
+   * only says so, and the person gets the result from it. A second answer from the laptop would repeat that.
+   */
+  private passedOn(router: ConversationRouter, turn: TurnRecord): boolean {
+    const own = router.turn(turn.messageId, 'desktop');
+    return own?.state === 'completed' && own.startedAt !== undefined && own.finishedAt !== undefined
+      && router.openTurns('laptop').some(item => item.origin === 'desktop' && item.queuedAt >= own.startedAt! && item.queuedAt <= own.finishedAt!);
+  }
+
+  /** The laptop has one model, so it gets one task at a time. Corrections may join the task they belong to. */
+  private async deliverQueued(client: PeerClient): Promise<void> {
+    const turns = [...this.conversations.values()].flatMap(managed => managed.router.openTurns('laptop').map(turn => ({ managed, turn })));
+    let active = turns.find(item => item.turn.state !== 'queued')?.managed;
+    const queued = turns.filter(item => item.turn.state === 'queued')
+      .sort((left, right) => left.turn.queuedAt.localeCompare(right.turn.queuedAt));
+    /** Chats whose next message is still being listened to. What was written after it waits for it. */
+    const listening = new Set<Managed>();
+    /** Messages to both that the desktop is still answering. What was written after them goes ahead, but knows of them. */
+    const waiting: BridgeMessage[] = [];
+    for (const { managed, turn } of queued) {
+      if (this.hearing.has(turn.messageId)) listening.add(managed);
+      if (listening.has(managed) || (active !== undefined && !(turn.mode === 'steer' && active === managed))) continue;
+      const { router, config } = managed;
+      const message = router.message(turn.messageId);
+      if (message === undefined) {
+        router.updateTurn(turn.messageId, 'laptop', { state: 'failed', detail: 'The message no longer exists.' });
+        continue;
+      }
+      if (this.waitsForDesktop(managed, turn)) {
+        waiting.push({ ...message, id: `${message.id}.ahead` });
+        if (turn.detail === AFTER_DESKTOP) continue;
+        router.updateTurn(turn.messageId, 'laptop', { detail: AFTER_DESKTOP });
+        this.touch();
+        continue;
+      }
+      if (message.audience === 'both' && this.passedOn(router, turn)) {
+        // It still learns what the person wrote, together with that task.
+        router.addPending('laptop', message);
+        router.updateTurn(turn.messageId, 'laptop', { state: 'completed', notified: true, detail: PASSED_ON });
+        this.touch();
+        continue;
+      }
+      await managed.attaching;
+      const pending = this.toTell(router, 'laptop');
+      const { told: context, cut } = recentContext(
+        [...pending, ...waiting.filter(item => item.conversationId === config.id)].sort((left, right) => left.sequence - right.sequence), `${TRANSCRIPT}, in this chat's folder`,
+      );
+      let names: string[] | undefined;
+      const sent = pending.map(item => item.id);
+      try {
+        if (message.files !== undefined) names = await this.uploadFiles(client, config.id, message.files.sources);
+        const along = await this.sendAlong(client, config.id, context);
+        if (cut) await client.upload(config.id, await this.writeTranscript(managed));
+        // Stopped, or its chat deleted, while the files were copied.
+        if (!isOpen(router.turn(turn.messageId, 'laptop')!.state)) continue;
+        await client.deliver({
+          conversation: { id: config.id, title: config.title, sessionId: config.peerSessionId ?? `${config.id}-laptop` },
+          message: toWire(message), context: limitMedia(context, MAX_MEDIA_CHARS - (message.dataBase64?.length ?? 0)).map(toWire),
+          mode: turn.mode, origin: turn.origin, context_files: along,
+          ...(names === undefined ? {} : { files: names }),
+        });
+      } catch (error: unknown) {
+        // A missing local file or a refusal will not get better by trying again; a lost connection may.
+        if (!(error instanceof PeerRejectedError || error instanceof RequestError)) throw error;
+        router.updateTurn(turn.messageId, 'laptop', { state: 'failed', detail: error.message });
+        this.touch();
+        continue;
+      }
+      router.acknowledge('laptop', sent);
+      if (isOpen(router.turn(turn.messageId, 'laptop')!.state)) router.updateTurn(turn.messageId, 'laptop', { state: 'delivered', detail: 'The laptop has the task.' });
+      active = managed;
+      this.touch();
+    }
+  }
+
+  /**
+   * To check an answer of the desktop, or to go on with it, the laptop needs the files it names, and also what the
+   * person sent to the desktop. They get folders of their own there, so that they never replace what the laptop has made.
+   */
+  private async sendAlong(client: PeerClient, conversationId: string, context: readonly BridgeMessage[]): Promise<Record<string, string[]>> {
+    const names: Record<string, string[]> = {};
+    let left = MAX_ALONG_BYTES;
+    for (const { id, sender, files } of [...context].reverse()) {
+      if (sender === 'laptop' || files?.kept === undefined) continue;
+      for (const { name, size } of files.items ?? []) {
+        const path = inside(files.kept, name);
+        if (size > left || !existsSync(path)) continue;
+        left -= size;
+        const target = `from-${sender}/${name}`;
+        // The newest version is the one to look at.
+        if (Object.values(names).flat().includes(target)) continue;
+        await client.upload(conversationId, { path, name: target, size });
+        (names[id] ??= []).push(target);
+      }
+    }
+    return names;
+  }
+
+  private async uploadFiles(client: PeerClient, conversationId: string, sources: readonly string[]): Promise<string[]> {
+    const files = (await Promise.all(sources.map(source => listFiles(source)))).flat();
+    for (const file of files) await client.upload(conversationId, file);
+    return files.map(file => file.name);
+  }
+
+  /** Time-based work that must happen whether or not the laptop is reachable. */
+  private sweep(): void {
+    const ttl = (this.config.peer?.queueTtlMinutes ?? 60) * 60_000;
+    const away = this.link !== undefined && !this.link.online;
+    const goneFor = away ? Date.now() - (this.laptopSeenAt ?? this.startedAt) : 0;
+    for (const managed of this.conversations.values()) {
+      for (const turn of managed.router.openTurns('laptop')) {
+        // Waiting behind other work while the laptop is there does not count.
+        if (turn.state === 'queued' && away && Date.now() - Math.max(Date.parse(turn.queuedAt), this.laptopSeenAt ?? 0) > ttl) {
+          managed.router.updateTurn(turn.messageId, 'laptop', {
+            state: 'expired', detail: 'Not delivered: the laptop was unavailable for too long. Nothing was run.',
+          });
+          this.touch();
+        }
+      }
+      void this.notifyDesktop(managed);
+      if (goneFor > LOST_AFTER_MS) void this.reportLost(managed, goneFor);
+    }
+  }
+
+  // ---- telling the desktop agent ----
+
+  private dueResults(managed: Managed): TurnRecord[] {
+    return managed.router.turns('laptop').filter(turn => !isOpen(turn.state) && turn.notify && !turn.notified);
+  }
+
+  private report(managed: Managed, turn: TurnRecord): LaptopReport {
+    const answer = turn.settlementId === undefined ? undefined : managed.router.message(turn.settlementId);
+    const started = turn.startedAt ?? turn.queuedAt;
+    const { kept, items = [] } = answer?.files ?? {};
+    const files = kept === undefined ? [] : items.map(item => join(kept, item.name)).filter(path => existsSync(path));
+    return {
+      messageId: turn.messageId,
+      outcome: turn.state,
+      text: answer?.text ?? '',
+      ...(turn.detail === undefined || turn.detail === '' ? {} : { detail: turn.detail }),
+      ...(turn.progress === undefined ? {} : { steps: turn.progress.steps }),
+      ...(files.length === 0 ? {} : { files }),
+      ...(turn.finishedAt === undefined ? {} : { seconds: Math.max(0, Math.round((Date.parse(turn.finishedAt) - Date.parse(started)) / 1_000)) }),
+    };
+  }
+
+  /** Wake the desktop agent with finished laptop work, unless a tool call is already collecting it. */
+  private async notifyDesktop(managed: Managed): Promise<void> {
+    const { router, config } = managed;
+    if (this.disposed || managed.waiters > 0 || this.notifying.has(config.id) || this.dueResults(managed).length === 0) return;
+    this.notifying.add(config.id);
+    try {
+      // Never load a desktop model just to deliver a result; it keeps until one is running.
+      const local = this.gate === undefined || await this.usesOtherProvider(managed) ? undefined : await this.gate.status();
+      if (local !== undefined && local.state !== 'ready') {
+        this.setNotice(managed, 'The laptop is done. The desktop agent will pick it up once a desktop model is loaded.');
+        return;
+      }
+      const due = managed.waiters > 0 ? [] : this.dueResults(managed);
+      if (due.length === 0) return;
+      const reports = due.map(turn => this.report(managed, turn));
+      const text = describeReports(reports);
+      const notice: BridgeMessage = {
+        id: `${due[0]!.messageId}.result`, sequence: 0, conversationId: config.id, sender: 'laptop', kind: 'text',
+        text, rawText: text, createdAt: new Date().toISOString(), audience: 'desktop', channel: 'internal',
+      };
+      this.setNotice(managed, undefined);
+      await managed.binding.submit({
+        message: notice, context: [], steer: true, attempt: String(Date.now()),
+        selection: local === undefined ? undefined : { provider: local.provider!, model: local.model! },
+      });
+      for (const turn of due) router.updateTurn(turn.messageId, 'laptop', { notified: true });
+      this.touch();
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`could not wake the desktop agent: ${errorText(error)}`);
+    } finally {
+      this.notifying.delete(config.id);
+    }
+  }
+
+  /** Tell the desktop agent once when the laptop disappears mid-task. The task stays open in case it returns. */
+  private async reportLost(managed: Managed, goneFor: number): Promise<void> {
+    const turn = managed.router.openTurns('laptop').find(item => item.notify && item.state !== 'queued');
+    if (turn === undefined || this.lostNotified.has(turn.messageId) || managed.waiters > 0) return;
+    try {
+      const local = this.gate === undefined || await this.usesOtherProvider(managed) ? undefined : await this.gate.status();
+      // Without a model it is told later, like a result. Another pass may have told it meanwhile.
+      if ((local !== undefined && local.state !== 'ready') || this.lostNotified.has(turn.messageId)) return;
+      this.lostNotified.add(turn.messageId);
+      const text = `[Laptop notice] The laptop has been unreachable for ${Math.round(goneFor / 60_000)} minutes while working on your task. `
+        + 'If it comes back you will get the result automatically. Tell the human, and do not resend the task.';
+      await managed.binding.submit({
+        message: {
+          id: `${turn.messageId}.lost`, sequence: 0, conversationId: managed.config.id, sender: 'laptop', kind: 'text',
+          text, rawText: text, createdAt: new Date().toISOString(), audience: 'desktop', channel: 'internal',
+        },
+        context: [], steer: true, selection: local === undefined ? undefined : { provider: local.provider!, model: local.model! },
+      });
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`could not report the lost laptop: ${errorText(error)}`);
+    }
+  }
+
+  /** Give a loaded desktop session what it missed, so typing in the harness also has the latest chat. */
+  private async flushDesktopContext(managed: Managed): Promise<void> {
+    // While its session is not loaded, nobody would hear it. The next turn brings everything along.
+    if (this.config.device !== 'desktop' || managed.binding.live() === undefined || this.toTell(managed.router, 'desktop').length === 0) return;
+    // An imminent bridge turn carries the same context itself.
+    if (managed.router.openTurns('desktop').some(turn => turn.state === 'preparing' || turn.state === 'queued')) return;
+    const context = this.toTell(managed.router, 'desktop');
+    managed.router.acknowledge('desktop', context.map(message => message.id));
+    try {
+      if (await managed.binding.inject(await this.ownContext(managed, context))) return;
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`could not add chat context: ${errorText(error)}`);
+    }
+    for (const message of context) managed.router.addPending('desktop', message);
+  }
+
+  private resetAttendance(managed: Managed): void {
+    managed.unattendedTasks = 0;
+    this.setNotice(managed, undefined);
+  }
+
+  private setNotice(managed: Managed, notice: string | undefined): void {
+    if (managed.notice === notice) return;
+    if (notice === undefined) delete managed.notice;
+    else managed.notice = notice;
+    this.touch();
+  }
+
+  // ---- plumbing ----
+
+  private async addConversation(config: ConversationConfig): Promise<Managed> {
+    const { device } = this.config;
+    const store = new JsonRouterStore(join(this.config.dataDir, `${config.id}.json`));
+    const state = await store.load();
+    const router = new ConversationRouter({
+      ...(state === undefined ? {} : { state }),
+      onChange: next => { void store.save(next).catch(error => { this.ctx.logger.warn(`state save failed: ${errorText(error)}`); }); },
+    });
+    const presets = this.ctx.get('agentPresets');
+    const binding: SessionBinding = new SessionBinding(this.ctx.agents, {
+      device,
+      sessionId: brandString<SessionId>(config.sessionId),
+      cwd: config.cwd,
+      ...(config.provider === undefined || config.model === undefined ? {} : {
+        agentOptions: { provider: config.provider, model: config.model, ...(config.maxTokens === undefined ? {} : { maxTokens: config.maxTokens }) },
+      }),
+      ...(presets === undefined ? {} : { presets }),
+      attachments: this.ctx.attachments,
+      onCreated: agent => { void this.fileSession(agent, config); },
+      onStarted: ids => {
+        for (const id of ids) router.updateTurn(id, device, { state: 'working', detail: '' });
+        this.touch();
+      },
+      onProgress: (ids, progress) => {
+        for (const id of ids) router.updateTurn(id, device, { progress });
+        this.touch();
+      },
+      onContinued: (turn, startedBy) => this.openFollowUp(managed, turn, startedBy),
+      onSettled: settled => { this.onSettled(managed, settled); },
+      isBridged: id => router.message(id) !== undefined,
+      isStale: id => router.message(id) !== undefined && !isOpen(router.turn(id, device)?.state ?? 'cancelled'),
+    });
+    const managed: Managed = {
+      config, router, store, binding, chain: Promise.resolve(), unattendedTasks: 0, waiters: 0, lastOrigin: { origin: 'human', notify: false },
+    };
+    // Whatever was running here died with the previous process. Report it instead of silently rerunning it.
+    this.finishLocalTurn(managed, router.openTurns(device).map(turn => turn.messageId), {
+      state: 'interrupted', detail: `The ${device} harness restarted before finishing.`,
+    });
+    this.conversations.set(config.id, managed);
+    return managed;
+  }
+
+  /** List a session the chat app created next to the person's own, so they can continue it in the harness. */
+  private async fileSession(agent: Agent, config: ConversationConfig): Promise<void> {
+    if (this.config.device !== 'desktop') return;
+    // Both services belong to the web app and are absent in other deployments.
+    const services = this.ctx as { get(name: string): unknown };
+    const workspaces = services.get('workspaceRegistry') as {
+      resolveByPath(path: string): Promise<{ attachSession(id: SessionId): Promise<void> } | undefined>;
+    } | undefined;
+    const titles = services.get('sessionTitle') as { rename(session: Agent['session'], title: string): unknown } | undefined;
+    try {
+      titles?.rename(agent.session, config.title);
+      await (await workspaces?.resolveByPath(config.cwd))?.attachSession(agent.id);
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`could not list the chat's session in the harness: ${errorText(error)}`);
+    }
+  }
+
+  private async ensurePeerConversation(peer: TurnDelivery['conversation']): Promise<Managed> {
+    const known = this.conversations.get(peer.id);
+    if (known !== undefined) return known;
+    if (this.bySession(peer.sessionId) !== undefined) throw new RequestError(409, `session already assigned to a conversation: ${peer.sessionId}`);
+    const managed = await this.addConversation({ id: peer.id, sessionId: peer.sessionId, title: peer.title || 'Shared chat', cwd: this.defaultCwd() });
+    await this.writeRegistry();
+    return managed;
+  }
+
+  private fromWire(wire: WireMessage): Omit<BridgeMessage, 'sequence' | 'status'> {
+    return {
+      id: wire.id,
+      conversationId: wire.conversation_id,
+      sender: wire.sender,
+      kind: wire.kind,
+      text: wire.text,
+      rawText: wire.raw_text ?? wire.text,
+      createdAt: wire.created_at ?? new Date().toISOString(),
+      audience: wire.audience ?? 'both',
+      ...(wire.channel === undefined ? {} : { channel: wire.channel }),
+      ...(wire.mime === undefined ? {} : { mime: wire.mime }),
+      ...(wire.data_base64 === undefined ? {} : { dataBase64: wire.data_base64 }),
+      ...(wire.heard === undefined ? {} : { heard: wire.heard }),
+      ...(wire.reply_to === undefined ? {} : { replyTo: wire.reply_to }),
+      ...(wire.result === undefined ? {} : { result: wire.result }),
+    };
+  }
+
+  private async runShell(managed: Managed, details: CommandDetails): Promise<CommandResult> {
+    const failed = (error: string): CommandResult => ({ stdout: '', stderr: '', exitCode: null, error });
+    if ((details.tier === 'elevated' || details.tier === 'destructive') && this.config.allowElevated !== true) {
+      return failed('elevated commands require deployment authorization');
+    }
+    const shell = this.ctx.get('shell');
+    if (shell === undefined) return failed('harness shell is unavailable');
+    try {
+      const execution = await shell.execute(shell.resolve({
+        command: details.command, timeoutMs: details.timeout * 1_000, workdir: managed.config.cwd,
+      }));
+      const result = await execution.result();
+      return {
+        stdout: result.stdout.text,
+        stderr: result.stderr.text,
+        exitCode: result.exitCode,
+        ...(result.timedOut ? { error: 'command timed out' } : {}),
+      };
+    } catch (error: unknown) {
+      return failed(errorText(error));
+    }
+  }
+
+  private bySession(sessionId: string): Managed | undefined {
+    for (const managed of this.conversations.values()) if (managed.config.sessionId === sessionId) return managed;
+    return undefined;
+  }
+
+  private require(id: string): Managed {
+    const managed = this.conversations.get(id);
+    if (managed === undefined) throw new RequestError(404, `conversation not found: ${id}`);
+    return managed;
+  }
+
+  private defaultCwd(): string {
+    return this.config.defaultCwd ?? this.config.conversations[0]?.cwd ?? process.cwd();
+  }
+
+  private touch(): void {
+    this.activityVersion += 1;
+    for (const waiter of [...this.activityWaiters]) waiter();
+  }
+
+  private async readRegistry(): Promise<ConversationConfig[]> {
+    const value = await readJson(join(this.config.dataDir, 'conversations.json'));
+    if (value === undefined) return [];
+    const entries = Array.isArray(value) ? value : [value];
+    if (!entries.every(isConversationConfig)) throw new Error('invalid conversation registry');
+    return entries;
+  }
+
+  private async writeDeleted(settled?: string): Promise<void> {
+    await writeJson(join(this.config.dataDir, 'deleted.json'), [...this.deleted].filter(id => id !== settled));
+  }
+
+  /** Empty the bin of chats deleted more than a week ago. */
+  /** Remove the files of chats that are gone, left when a copy was still running or a file was in use. */
+  private async removeOrphans(): Promise<void> {
+    const root = dirname(this.filesFolder('any'));
+    const known = new Set([...this.conversations.keys()].map(id => basename(this.filesFolder(id))));
+    for (const item of await readdir(root, { withFileTypes: true }).catch(() => [])) {
+      // Only names this bridge gives: the first eight characters of a chat's id.
+      if (!item.isDirectory() || !/^[0-9a-f]{8}$/.test(item.name) || known.has(item.name)) continue;
+      await rm(join(root, item.name), { recursive: true, force: true, maxRetries: 2, retryDelay: 100 })
+        .catch((error: unknown) => { this.ctx.logger.warn(`could not remove an old folder: ${errorText(error)}`); });
+    }
+  }
+
+  private async purgeDeleted(): Promise<void> {
+    const archive = join(this.config.dataDir, 'deleted');
+    const files = await readdir(archive).catch(() => []);
+    for (const file of files) {
+      const path = join(archive, file);
+      const { mtimeMs } = await stat(path);
+      if (Date.now() - mtimeMs > DELETED_KEPT_MS) await rm(path, { force: true });
+    }
+  }
+
+  private async writeRegistry(): Promise<void> {
+    this.registryOwed = true;
+    await writeJson(join(this.config.dataDir, 'conversations.json'), [...this.conversations.values()].map(managed => managed.config));
+    this.registryOwed = false;
+  }
+}
+
+/**
+ * The title of the reminder that a request to delete one is about, as the harness itself gave it when it was made or
+ * listed. Nobody can judge a number like `schedule-0a1b2c3d…`.
+ */
+function reminderOf(request: ApprovalRequestEvent): string | undefined {
+  if (request.toolName !== 'schedule_delete') return undefined;
+  const id = /schedule-[0-9a-f-]+/.exec(describeCall(request))?.[0];
+  if (id === undefined) return undefined;
+  const events = [...request.agent.session.snapshotEvents()].reverse();
+  const calls = new Set(events.flatMap(event => event.type === 'tool/call' && event.data.name.startsWith('schedule_') ? [event.data.callId] : []));
+  for (const event of events) {
+    if (event.type !== 'tool/result' || !calls.has(event.data.message.toolCallId)) continue;
+    const text = event.data.message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('');
+    if (!text.includes(id)) continue;
+    try {
+      const reminder = [JSON.parse(text) as unknown].flat().find(item => isRecord(item) && item.id === id);
+      if (isRecord(reminder) && typeof reminder.title === 'string' && reminder.title.trim() !== '') return reminder.title.trim();
+    } catch { /* written for people, not as data */ }
+  }
+  return undefined;
+}
+
+/** The command or arguments of the tool call a request is about. */
+function describeCall(request: ApprovalRequestEvent): string {
+  const events = request.agent.session.snapshotEvents();
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]!;
+    if (event.type !== 'tool/call' || event.data.callId !== request.callId) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(event.data.arguments);
+    } catch {
+      return event.data.arguments;
+    }
+    return isRecord(parsed) && typeof parsed.command === 'string' ? parsed.command : JSON.stringify(parsed, null, 2);
+  }
+  return '';
+}
+
+const OUTCOME_TEXT: Partial<Record<TurnRecord['state'], string>> = {
+  completed: 'finished',
+  failed: 'failed',
+  interrupted: 'was interrupted',
+  cancelled: 'was stopped',
+  expired: 'was never delivered',
+};
+
+/** One model-facing account of finished laptop work. */
+export function describeReports(reports: readonly LaptopReport[]): string {
+  // Several messages can be answered by one turn, for example a task and a correction to it.
+  const seen = new Set<string>();
+  return reports.flatMap(report => {
+    const key = `${report.outcome}\n${report.text}\n${report.detail ?? ''}`;
+    if (seen.has(key)) return [];
+    seen.add(key);
+    const facts = [
+      report.seconds === undefined ? '' : `${report.seconds}s`,
+      report.steps === undefined ? '' : `${report.steps} steps`,
+    ].filter(Boolean).join(', ');
+    return [[
+      `[Laptop task ${OUTCOME_TEXT[report.outcome] ?? report.outcome}${facts === '' ? '' : ` (${facts})`}]`,
+      report.detail,
+      report.text === '' && report.outcome === 'completed' ? 'It ended without a final message. Ask it for a summary if you need one.' : report.text,
+      report.files === undefined ? '' : filesHere(report.files).slice(1),
+    ].filter(Boolean).join('\n')];
+  }).join('\n\n');
+}

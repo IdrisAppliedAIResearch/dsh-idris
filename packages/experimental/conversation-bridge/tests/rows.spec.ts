@@ -1,0 +1,29 @@
+import { describe, expect, it } from 'vitest';
+import { bridgeRow, headline } from '../src/client/rows.ts';
+import { describeReports } from '../src/manager.ts';
+
+const sent = JSON.stringify({ accepted: true, task: 'about to start' });
+
+describe('tool rows in the DSH page', () => {
+  it('names a task by its first line and keeps the files with it', () => {
+    const args = JSON.stringify({ message: '## Check the disk\n\nReport free space.', files: ['a.py', 'b.py'] });
+    expect(bridgeRow('laptop_send', 'running', args, '')).toMatchObject({ title: 'Asking the laptop', summary: 'Check the disk' });
+    expect(bridgeRow('laptop_send', 'ok', args, sent)).toMatchObject({ title: 'Asked the laptop', body: '## Check the disk\n\nReport free space.\n\nFiles:\na.py\nb.py' });
+    expect(bridgeRow('laptop_send', 'ok', JSON.stringify({ message: 'Stop at five', mode: 'steer' }), sent).title).toBe('Corrected the laptop');
+    expect(bridgeRow('laptop_send', 'ok', args, JSON.stringify({ accepted: false }))).toMatchObject({ title: 'Laptop is busy', summary: 'Not sent' });
+  });
+
+  it('reads the outcome and the answer out of a real report', () => {
+    const report = describeReports([{ outcome: 'completed', text: '# Result\n\n**12 GB** free.\n\nNothing changed.', seconds: 100, steps: 6 } as never]);
+    expect(bridgeRow('laptop_wait', 'ok', '{}', report)).toMatchObject({ title: 'Laptop finished', summary: '12 GB free.', body: report });
+    expect(bridgeRow('laptop_wait', 'ok', '{}', 'The human wrote to you.')).toMatchObject({ title: 'Laptop', summary: 'The human wrote to you.' });
+  });
+
+  it('survives half-written arguments, failures, and stops', () => {
+    expect(bridgeRow('laptop_send', 'running', '{"message":"Che', '')).toMatchObject({ title: 'Asking the laptop', summary: '' });
+    expect(bridgeRow('laptop_fetch', 'error', '{"path":"C:/x"}', 'No such file.')).toMatchObject({ title: 'Could not copy from the laptop', summary: 'No such file.' });
+    expect(bridgeRow('laptop_wait', 'stopped', '{}', 'interrupted')).toMatchObject({ title: 'Waiting for the laptop', summary: 'Stopped' });
+    expect(bridgeRow('message_human', 'ok', '{"message":"Halfway."}', '{}')).toMatchObject({ title: 'Message to you', summary: 'Halfway.', icon: 'person' });
+    expect(headline('| --- |\n- `df` output')).toBe('df output');
+  });
+});
