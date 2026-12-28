@@ -387,6 +387,7 @@ Every step passes the unit tests and one short bench run before the next.
 | Copied DSH | `sync-laptop.py` | `AppData\Roaming\npm\node_modules` | The laptop's earlier DSH was kept there as `dsh-before-<date>` |
 | Tasks that started by themselves | The saved XML files | | `Register-ScheduledTask <name> -Xml (Get-Content <name>.xml -Raw) -Force` |
 | Power, reachability | | | Step 3 with the old values; `tailscale set --unattended=false` |
+| Lock with Face ID or a password, if there is one | Its folder; what runs is in `%LOCALAPPDATA%\owner-lock` | Its guard has the same file, without effect | `node switch.mjs off`, and `node install\guards.mjs undo` for the guards |
 | Permissions of the home folder | | | `withdraw-sandbox-label.ps1 -Folder <folder> -Restore <file>` |
 
 More places, the ports and the security rules are in [HARNESS-BRIDGE.md](../HARNESS-BRIDGE.md).

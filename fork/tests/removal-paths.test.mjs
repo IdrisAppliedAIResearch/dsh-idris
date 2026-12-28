@@ -20,7 +20,7 @@ const keep = write(path.join(documents, 'keep.txt'));
 /** A session of DSH as far as the plugin sees it. Nobody is there to answer. */
 function session(config, header = { id: 'run-1', cwd: work, createdAt: Date.now() - 1000 }) {
   let gate, text, asked;
-  apply({ inject: (_, use) => use({ systemPrompt: { context: part => { text = part.text(); } } }), on: (_, handler) => { gate = handler; }, tools: { register() {} }, waterfall: async () => { asked = true; return 'unavailable'; } }, config);
+  apply({ inject: (names, use) => { if (names.includes('systemPrompt')) use({ systemPrompt: { context: part => { text = part.text(); } } }); }, on: (_, handler) => { gate = handler; }, tools: { register() {} }, waterfall: async () => { asked = true; return 'unavailable'; } }, config);
   return {
     text,
     async wish(command, name = 'pwsh', args = { command }) {

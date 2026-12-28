@@ -35,7 +35,7 @@ The chat is a DSH plugin, `packages/experimental/conversation-bridge` in the Dee
 | Research on the laptop | It uses the same tools as the desktop: DuckDuckGo in an invisible Chrome, Exa as the fallback, and a browser for pages that need scripts, also with nobody signed in. `llm-control\laptop\share-exa-key.ps1` gives it the desktop's Exa key. |
 | An agent sends or hands over files | They can be opened in the chat, as they were at that moment, even while the laptop is off. For answers, that covers files the agent made and names, and on the desktop also what it presents. A picture that only the chat needs is made in the temporary folder, so nothing is left behind. |
 | No model loaded on the desktop | A chat message to the desktop starts Muse Glimmer. A laptop result waits instead of loading a model. |
-| An agent needs your permission, for example to delete a file | The chat shows who asks, why, and the exact command, with Allow and Deny. Answering in that device's DSH works too. Your phone gets a notification that opens the chat. |
+| An agent needs your permission, for example to delete a file | The chat shows who asks, why, and the exact command, with Allow and Deny. Answering in that device's DSH works too. Your phone gets a notification that opens the chat. While a lock is on (see Security), an Allow for the desktop's agent needs Face ID or your password; one of them counts for a round of up to 10 minutes. |
 | The desktop agent asks you a question | It appears in the chat as a message, with its options as replies to tap. Any reply to the desktop is the answer. |
 | You ask one device about something you told the other | It hears the newest messages. If there was more, it knows how much is missing and looks it up in a file with the whole chat. |
 | A chat gets longer than a model's memory | The harness sums up the older part and goes on, on the laptop within two minutes. |
@@ -75,7 +75,8 @@ The desktop opens one SSH connection to the laptop and reopens it when it drops.
 ## Security
 
 - Both listeners are loopback only. The tailnet reaches the desktop one through Tailscale Serve, run as you and only while DSH runs.
-- The chat asks for the text in `ui.token`. Only a file `no-auth` next to it that contains `1` turns this login off. Leave it on, unless only your own devices are in the network. Requests from other websites are refused either way.
+- **A lock** can stand in front of the pages and ask every device except the two PCs for Face ID or a password. While it is on, the deletion guards of DSH and OpenCode take an Allow only with a proof from it. The setting `serve.signInFile` makes the chat's address follow it. Without a lock, nothing changes.
+- The chat asks for the text in `ui.token`. Only a file `no-auth` next to it that contains `1` turns this login off. Leave it on, unless only your own devices are in the network, or something else in front of the chat asks who is there. Requests from other websites are refused either way.
 - With `DSH_PERMISSION_MODE=danger-full-access`, as in step 8 of the playbook, the laptop's agent has full access to the laptop. It asks only before it deletes something, and whoever can post in the chat can answer that, too. So they can act on the laptop. Leave the variable out if you do not want that.
 - The laptop cannot run commands on the desktop or speak as you. It can wake the desktop's agent only with the result of a task that agent gave it. Files it hands over stay inside the folder they were asked for. `tests/hostile.spec.ts` plays a laptop that tries.
 - What the laptop's agent answers is read by the desktop's agent. Both ask you before they delete anything.

@@ -313,7 +313,8 @@ def only_about_tests(ask, chat):
 def check_permission(person):
     chat = person.find_chat()
     waiting = api("GET", f"/api/state?conversation={chat['id']}").get("approvals", []) if chat else []
-    for ask in [ask for ask in waiting if only_about_tests(ask, chat["id"])]:
+    # One with "owner" needs a proof that only the human can give.
+    for ask in [ask for ask in waiting if not ask.get("owner") and only_about_tests(ask, chat["id"])]:
         waiting.remove(ask)
         person.allowed.append({"device": ask.get("device"), "reason": ask["reason"][:200], "command": ask["command"][:300]})
         api("POST", f"/api/conversations/{chat['id']}/approvals/{ask['id']}", {"allow": True})

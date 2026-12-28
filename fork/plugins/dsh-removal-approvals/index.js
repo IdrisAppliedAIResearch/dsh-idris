@@ -43,6 +43,19 @@ import { scopeTarget } from "@deepseek-ai/dsh-scope";
 import { lstatSync, promises as fsp, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join as pathJoin, resolve as pathResolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { readFileSync } from "node:fs";
+
+// owner-lock: while the owner's lock is on, an Allow counts only with Face ID or the password. Off, or not installed: no difference.
+const OWNER_LOCK = pathJoin(process.env.LOCALAPPDATA ?? pathJoin(homedir(), "AppData", "Local"), "owner-lock");
+let ownerLock = null;
+/** The lock's program, or null. It is looked for with each question until it is there, so it may be installed later. */
+const ownersLock = async () => ownerLock ??= await import(pathToFileURL(pathJoin(OWNER_LOCK, "app", "lib", "guard.mjs")).href).then(({ OwnerGuard }) => new OwnerGuard(), () => null);
+/** The lock's program is missing or broken. If the lock is on, or its switch cannot be read, that means no. */
+function ownerLockIsOn() { try { return !/"on"\s*:\s*false/.test(readFileSync(pathJoin(OWNER_LOCK, "live", "live.json"), "utf8")); } catch (error) { return error.code !== "ENOENT"; } }
+async function withOwner(request, text, ask) { const lock = await ownersLock(); return lock !== null ? await lock.question(request, text, ask) : ownerLockIsOn() ? "unproven" : await ask(request); }
+/** What exactly would run, as every page shows it. */
+const callText = (args) => typeof args?.command === "string" ? args.command : JSON.stringify(args ?? {}, null, 2);
 
 // ── single-target validation (ported verbatim from the OpenCode plugin) ──────
 
@@ -514,6 +527,8 @@ async function judgeGate(ctx, exec, cfg, autoRunner) {
 				target: target ?? null, verdict: "REVIEW", reason: v.reason, escalated: true, left: false, outcome: "allowed-once" });
 			if (autoRunner !== undefined) return autoRunner();
 			return { kind: "allow" };
+		case "unproven":
+			return { kind: "deny", reason: denialText(exec.name, "It was allowed, but nobody confirmed that with Face ID or the password, so it does not count. The target was not touched.") };
 		case "unavailable":
 			// Unattended: leave the file untouched, append the pending-review
 			// entry, deny with a report instruction. NO stall.
@@ -619,6 +634,10 @@ const POLICY_TEXT = {
  * approval card and the ACP machine channel.
  */
 async function approvalDecision(ctx, exec, req) {
+	return await withOwner(req, callText(exec.arguments), (request) => dispatchApproval(ctx, exec, request));
+}
+
+async function dispatchApproval(ctx, exec, req) {
 	const outcome = ctx.waterfall(scopeTarget(exec.agent, exec.agent), "approval/request", req, () => Promise.resolve("unavailable"));
 	const signal = exec.signal;
 	if (signal === void 0) return outcome;
@@ -703,6 +722,14 @@ const inject = ["tools", "systemPrompt"];
 function apply(ctx, config = {}) {
 	const policy = config.policy ?? "ask";
 
+	// owner-lock: DSH's own questions, such as writing outside the project folder, pass through here as well.
+	ctx.inject(["approval"], (scope) => {
+		const service = scope.approval, ask = service.request;
+		const textOf = (req) => { const events = req.agent?.session?.snapshotEvents?.() ?? []; for (let i = events.length - 1; i >= 0; i -= 1) if (events[i].type === "tool/call" && events[i].data.callId === req.callId) { try { return callText(JSON.parse(events[i].data.arguments)); } catch { return String(events[i].data.arguments); } } return req.reason ?? req.toolName; };
+		service.request = async function (req) { const outcome = await withOwner(req, textOf(req), (request) => ask.call(service, request)); return outcome === "unproven" ? "rejected" : outcome; };
+		scope.effect(() => () => { service.request = ask; });
+	});
+
 	// The model-facing policy text, ordered just after the approval-policy
 	// snapshot (APPROVAL_POLICY is order 115).
 	ctx.inject(["systemPrompt"], (scope) => {
@@ -747,6 +774,8 @@ function apply(ctx, config = {}) {
 		switch (outcome) {
 			case "allowed-once":
 				return { kind: "allow" };
+			case "unproven":
+				return { kind: "deny", reason: denialText(exec.name, "It was allowed, but nobody confirmed that with Face ID or the password, so it does not count. The target was not touched.") };
 			case "rejected":
 				return { kind: "deny", reason: denialText(exec.name, "the user rejected this removal. The target was not touched.") };
 			case "cancelled":
@@ -808,6 +837,8 @@ function apply(ctx, config = {}) {
 			switch (outcome) {
 				case "allowed-once":
 					return await runPowerShellOnce(args.command, exec.signal);
+				case "unproven":
+					throw new Error(denialText("approved_removal", "It was allowed, but nobody confirmed that with Face ID or the password, so it does not count. The target was not touched."));
 				case "rejected":
 					throw new Error(denialText("approved_removal", "the user rejected this removal. The target was not touched."));
 				case "cancelled":
