@@ -39,6 +39,7 @@ The chat is a DSH plugin, `packages/experimental/conversation-bridge` in the Dee
 | The desktop agent asks you a question | It appears in the chat as a message, with its options as replies to tap. Any reply to the desktop is the answer. |
 | You ask one device about something you told the other | It hears the newest messages. If there was more, it knows how much is missing and looks it up in a file with the whole chat. |
 | A chat gets longer than a model's memory | The harness sums up the older part and goes on, on the laptop within two minutes. |
+| You archive or delete a chat's session in DSH | The chat goes on with your next message. An archived session comes back into the list. In place of a deleted one there is a new one, which is told what was said before. To delete a chat, do it in the chat app: that removes both halves. |
 | Two chats want the laptop | One task at a time, in order. |
 | Desktop agent loops | After 40 laptop tasks without hearing from you, it must stop and check in. |
 
@@ -69,7 +70,7 @@ Subagents do not get these tools. In the DSH page each call is one row, such as 
 | Listener | `127.0.0.1:4100` | `127.0.0.1:4101` |
 | Started by | DSH | `bin\bridge-up.ps1` or Desktop Controls; both use `llm-control\phone-services.ps1` and its task `PhoneDsh`, or `PhoneDshDesktop` with somebody signed in |
 
-The desktop opens one SSH connection to the laptop and reopens it when it drops. If the tailnet address does not answer it also tries the LAN address, but only while there is work, because even an attempt there can wake a sleeping laptop. The laptop never connects to the desktop. Deleting a chat removes the laptop's half completely, archives the desktop session if the app created it, and keeps the history in `harness-data\deleted\` for a week.
+The desktop opens one SSH connection to the laptop and reopens it when it drops. If the tailnet address does not answer it also tries the LAN address, but only while there is work, because even an attempt there can wake a sleeping laptop. The laptop never connects to the desktop. Deleting a chat removes the laptop's half completely, archives the desktop session if the app created it, and keeps the history in `harness-data\deleted\` for a week from then. If that is cut off, for example by a power failure, the next start finishes it.
 
 ## Security
 

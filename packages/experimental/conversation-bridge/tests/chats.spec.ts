@@ -2,10 +2,16 @@ import { mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/p
 import { join } from 'node:path';
 import { createMessage, type GenerateOptions } from '@deepseek-ai/dsh-llm';
 import { describe, expect, it } from 'vitest';
-import { textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts';
+import { textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts';
 import type { TurnRecord } from '../src/router.ts';
 import { JsonFile } from '../src/store.ts';
-import { inputs, listen, makePair, texts, turnCount, type Bridge, until } from './support.ts';
+import { gateTool, inputs, listen, makePair, pause, texts, turnCount, type Bridge, until } from './support.ts';
+
+/** The laptop knows of every deletion. Looks with pauses, because Windows does not replace a file while somebody is reading it. */
+const deletionsSettled = (dataDir: string): Promise<void> => until(async () => {
+  await pause(200);
+  return (await readFile(join(dataDir, 'deleted.json'), 'utf8')).trim() === '[]';
+}, 'deletions settled');
 
 const turnOf = (bridge: Bridge, device: 'desktop' | 'laptop' = 'laptop', id = 'chat'): TurnRecord | undefined =>
   bridge.manager.turns(id).filter(turn => turn.device === device).at(-1);
@@ -66,6 +72,31 @@ describe('keeping chats', () => {
     expect(texts(newDesktop, id).filter((_text, index) => index % 2 === 1)).toEqual(['noted', 'nice name', 'Bo', 'nice, as I said', 'Yes, Bo']);
   });
 
+  it('lets go of a session that the person deletes in the harness, even in the middle of its work', async () => {
+    const pair = await makePair();
+    const work: { gate?: ReturnType<typeof gateTool> } = {};
+    const laptop = await pair.startLaptop([textResponse('noted'), toolCallResponse('1', 'work', {}), textResponse('Bo')], ctx => { work.gate = gateTool(ctx); });
+    const desktop = await pair.startDesktop([]);
+    const { id } = await desktop.manager.createConversation({ title: 'Dog' });
+    const settled = (count: number) => until(() => desktop.manager.turns(id).filter(turn => turn.finishedAt !== undefined).length === count, `${count} turns`);
+    desktop.manager.sendHuman(id, { text: '@laptop my dog is called Bo' });
+    await settled(1);
+    const { sessionId } = laptop.manager.conversationConfig(id);
+    const first = laptop.agent(sessionId);
+    desktop.manager.sendHuman(id, { text: '@laptop count my photos' });
+    await until(() => work.gate!.started() === 1, 'work');
+    // What the harness does before it deletes a session.
+    await (laptop.ctx as unknown as { parallel(name: string, event: object): Promise<void> }).parallel('workspace/session-stop', { sessionId });
+    expect(laptop.agent(sessionId)).toBeUndefined();
+    await settled(2);
+    expect(turnOf(desktop, 'laptop', id)?.state).toBe('cancelled');
+    desktop.manager.sendHuman(id, { text: '@laptop what is my dog called?' });
+    await settled(3);
+    expect(texts(desktop, id).at(-1)).toBe('Bo');
+    expect(laptop.agent(sessionId)).not.toBe(first);
+    expect(inputs(laptop.agent(sessionId))[0]).toContain('my dog is called Bo');
+  });
+
   it('brings a session that the person has archived in the harness back into its list when the chat goes on', async () => {
     const pair = await makePair();
     const archived: string[] = [];
@@ -107,7 +138,7 @@ describe('keeping chats', () => {
     await until(() => again.manager.listConversations().length === 1, 'laptop forgot the chat');
     await until(async () => !(await readdir(pair.laptopConfig.dataDir)).includes(`${chat.id}.json`), 'laptop file removed');
     // Nothing is left to ask for, so the list of deletions does not grow forever.
-    await until(async () => (await readFile(join(pair.desktopConfig.dataDir, 'deleted.json'), 'utf8')).trim() === '[]', 'deletion settled');
+    await deletionsSettled(pair.desktopConfig.dataDir);
   });
 
   it('has the newest state on the disk when a save is done, however many come at once', async () => {
@@ -143,11 +174,7 @@ describe('keeping chats', () => {
     expect([await histories(pair.desktopConfig.dataDir), await histories(join(pair.desktopConfig.dataDir, 'deleted'))]).toEqual([[], all]);
     await until(() => laptop.manager.listConversations().length === 1, 'laptop forgot the chats');
     await until(async () => (await histories(pair.laptopConfig.dataDir)).length === 0, 'laptop files removed');
-    await until(async () => {
-      // Not without a pause: Windows does not replace a file while somebody is reading it.
-      await new Promise<void>(resolve => { setTimeout(resolve, 200); });
-      return (await readFile(join(pair.desktopConfig.dataDir, 'deleted.json'), 'utf8')).trim() === '[]';
-    }, 'deletions settled');
+    await deletionsSettled(pair.desktopConfig.dataDir);
     expect(JSON.parse(await readFile(join(pair.desktopConfig.dataDir, 'conversations.json'), 'utf8'))).toMatchObject([{ id: 'chat' }]);
   });
 

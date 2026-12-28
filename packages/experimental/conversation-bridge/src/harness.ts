@@ -497,9 +497,17 @@ export class SessionBinding {
     this.disposed = true;
     if (this.held !== undefined) clearTimeout(this.held.timer);
     this.held = undefined;
+    await this.release();
+  }
+
+  /** Let go of the session. The next message opens it again, or makes a new one if it is gone. */
+  async release(): Promise<void> {
+    await this.opening?.catch(() => undefined);
+    const { handle } = this;
+    this.handle = undefined;
     for (const release of this.adopted.values()) await release();
     this.adopted.clear();
-    await this.handle?.dispose();
+    await handle?.dispose();
   }
 
   /**

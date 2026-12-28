@@ -306,6 +306,14 @@ export class BridgeManager {
         if (event.type === 'user/message' && event.data.source.kind === 'user') this.resetAttendance(managed);
         managed.binding.observe(session, event);
       }),
+      // The person stops, archives, or deletes a session in the harness, which can only delete what nobody holds.
+      (this.ctx as unknown as { on(name: string, listener: (event: { readonly sessionId: SessionId }) => Promise<void>): () => void })
+        .on('workspace/session-stop', async ({ sessionId }) => {
+          const managed = this.bySession(sessionId);
+          if (managed === undefined) return;
+          this.cancelLocal(managed);
+          await managed.binding.release();
+        }),
       this.ctx.on('approval/request', (request, next) => this.shareApproval(request, next), { prepend: true }),
       this.ctx.on('user-questions/request', (request, next) => this.shareQuestion(request, next), { prepend: true }),
       this.ctx.on('agent/assistant-stream', ({ agent }) => { this.bySession(agent.id)?.binding.observeStream(); }),

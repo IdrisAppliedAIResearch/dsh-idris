@@ -20,6 +20,7 @@ This experimental plugin runs inside DeepSeek Harness on a desktop and on a lapt
 - A message that only says "stop" interrupts the agents it is for.
 - A finished laptop turn wakes the desktop agent only when that agent requested it or waited on it, or when it completes such a task. If no local model is loaded, the result waits.
 - Turns that a person starts directly in a harness session stay private. Agents still receive the shared history they missed as context.
+- The person can archive or delete a chat's session in the harness. An archived one is brought back before the next message, because the harness starts no turn in it. The bridge lets go of one that is being deleted, and the session made in its place is told the shared history. Ids of answers contain the time when the session was made, since a new one with the same id counts its turns from 1 again.
 
 ## Connections
 
