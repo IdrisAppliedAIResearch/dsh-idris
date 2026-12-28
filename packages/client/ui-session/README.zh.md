@@ -40,6 +40,7 @@ kind: "package-reference"
 <a id="known-limitations-and-deferred-work"></a>
 
 - **Pending interaction 是进程本地投影**——浏览器重连后，所属 Remote waterfall（瀑布式事件）必须重放仍未完成的请求。
+- **输入提醒是客户端信号**——当任一会话的输入（审批、提问、计划审阅、授权）处于待答状态且页面不可见或未聚焦时，文档标题带 ⏳ 标记、播放提示音，并在浏览器允许时发出系统通知。标记恢复的是信号开始时的标题；系统通知需要安全上下文（HTTPS 或 localhost），因此纯 HTTP 部署仅以标记与提示音提示。
 
 
 <a id="dev-note"></a>
@@ -48,6 +49,6 @@ kind: "package-reference"
 <details>
 <summary>维护者工作上下文——点击展开</summary>
 
-无。
+提醒信号由 `src/client/attention.ts` 拥有（注入式 `AttentionDeps` 上的引用计数 `InputAttention`），经 `sessionStatus` 源接入 Session binding effect；不新增本地化文案——标记为通用符号，通知复用文档标题。
 
 </details>

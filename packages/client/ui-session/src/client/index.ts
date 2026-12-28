@@ -16,6 +16,7 @@ import type { RemoteEndpoint } from '@deepseek-ai/dsh-api-remote-access/client'
 import { notifySubscribers } from '@deepseek-ai/dsh-client-store'
 import { WeakMapWithValues } from '@deepseek-ai/dsh-util-values'
 import { standardHookPropName } from '@deepseek-ai/dsh-client-ui-slots'
+import { browserAttentionDeps, createInputAttention } from './attention.ts'
 import type {
   HostObservable,
   KeyedStandardSource,
@@ -342,6 +343,33 @@ export class UiSession extends Service {
         for (const record of records) record.release()
       }
     }, 'ui-session: Session binding projection')
+
+    // Every user-input gate (approval, question, plan review, consent)
+    // registers through registerPendingInteraction and surfaces in the Session
+    // status; while the user is not looking at the page, pull their attention.
+    ctx.effect(() => {
+      const attention = createInputAttention(browserAttentionDeps())
+      let pending = false
+      const anyPending = (): boolean => {
+        for (const status of this.sessionStatus.getSnapshot().values()) {
+          if (status.pendingInteraction !== undefined) return true
+        }
+        return false
+      }
+      const disposeStatus = this.sessionStatus.subscribe(() => {
+        const next = anyPending()
+        if (next === pending) return
+        pending = next
+        if (next) attention.begin()
+        else attention.end()
+      })
+      pending = anyPending()
+      if (pending) attention.begin()
+      return () => {
+        disposeStatus()
+        attention.dispose()
+      }
+    }, 'ui-session: input attention')
   }
 
   /**

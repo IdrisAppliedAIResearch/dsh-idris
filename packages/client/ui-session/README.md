@@ -40,6 +40,7 @@ None; Session selectors and Slot scopes do not assemble model requests.
 <a id="known-limitations-and-deferred-work"></a>
 
 - **Pending interactions are process-local projections** — the owning Remote waterfall must replay an outstanding request after a browser reconnect.
+- **Input attention is a client-side signal** — while any Session input (approval, question, plan review, consent) is pending and the page is not visible or focused, the document title carries a ⏳ badge, a chime plays, and a system notification is raised where the browser allows it. The badge restores the title captured when the signal started; a system notification requires a secure context (HTTPS or localhost), so a plain-HTTP deployment is signalled by badge and chime only.
 
 
 <a id="dev-note"></a>
@@ -48,6 +49,6 @@ None; Session selectors and Slot scopes do not assemble model requests.
 <details>
 <summary>Working context for maintainers — click to expand</summary>
 
-None.
+The attention signal is owned by `src/client/attention.ts` (a reference-counted `InputAttention` over injected `AttentionDeps`) and is wired into the Session binding effect through the `sessionStatus` source; it adds no locale copy — the badge marker is a universal glyph and the notification reuses the document title.
 
 </details>
