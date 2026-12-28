@@ -83,6 +83,8 @@ export interface SessionBindingOptions {
   readonly attachments?: AttachmentStore;
   /** Runs once for a session this binding had to create, not for one it found. */
   readonly onCreated?: (agent: Agent) => void;
+  /** Runs before a message is handed to the agent. */
+  readonly beforeTurn?: () => Promise<void>;
   readonly onStarted?: (messageIds: readonly string[]) => void;
   readonly onProgress?: (messageIds: readonly string[], progress: TurnProgress) => void;
   /** The harness goes on by itself with something started for the message `startedBy`. Returns the id that turn is kept under, if it is kept. */
@@ -364,6 +366,8 @@ export class SessionBinding {
     const toBoth = this.options.device === 'desktop' ? YOU_FIRST : context.some(item => item.replyTo === message.id) ? ALREADY_ANSWERED : TO_BOTH;
     const prompt = await toUserMessage(message, 'prompt', this.options.attachments, attempt, toBoth);
     const notes = await Promise.all(context.map(item => toNote(item, this.options.attachments)));
+    await this.ensure();
+    await this.options.beforeTurn?.();
     const agent = await this.ensure();
     this.route = selection;
     if (selection !== undefined) {

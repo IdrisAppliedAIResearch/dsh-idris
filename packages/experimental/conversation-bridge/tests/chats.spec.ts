@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts';
 import type { TurnRecord } from '../src/router.ts';
 import { JsonFile } from '../src/store.ts';
-import { inputs, listen, makePair, texts, type Bridge, until } from './support.ts';
+import { inputs, listen, makePair, texts, turnCount, type Bridge, until } from './support.ts';
 
 const turnOf = (bridge: Bridge, device: 'desktop' | 'laptop' = 'laptop', id = 'chat'): TurnRecord | undefined =>
   bridge.manager.turns(id).filter(turn => turn.device === device).at(-1);
@@ -69,13 +69,13 @@ describe('keeping chats', () => {
   it('brings a session that the person has archived in the harness back into its list when the chat goes on', async () => {
     const pair = await makePair();
     const archived: string[] = [];
-    const calls: string[] = [];
+    const calls: Array<[id: string, turns: number]> = [];
     const workspaceRegistry = {
       get archivedSessionIds() { return archived; },
       resolveByPath: () => Promise.resolve(undefined),
-      unarchiveSession: (id: string) => { calls.push(id); archived.splice(archived.indexOf(id), 1); return Promise.resolve(); },
+      unarchiveSession: (id: string) => { calls.push([id, turnCount(laptop.agent())]); archived.splice(archived.indexOf(id), 1); return Promise.resolve(); },
     };
-    const laptop = await pair.startLaptop([textResponse('one'), textResponse('two'), textResponse('three')], ctx => { ctx.provide('workspaceRegistry', workspaceRegistry); });
+    const laptop: Bridge = await pair.startLaptop([textResponse('one'), textResponse('two'), textResponse('three')], ctx => { ctx.provide('workspaceRegistry', workspaceRegistry); });
     const desktop = await pair.startDesktop([]);
     const ask = async (text: string, answer: string): Promise<void> => {
       desktop.manager.sendHuman('chat', { text: `@laptop ${text}` });
@@ -86,7 +86,8 @@ describe('keeping chats', () => {
     archived.push('somebody-elses', laptop.manager.conversationConfig('chat').sessionId);
     await ask('and now?', 'two');
     await ask('once more', 'three');
-    expect([calls, archived]).toEqual([[laptop.manager.conversationConfig('chat').sessionId], ['somebody-elses']]);
+    // Before the second turn begins, because the harness blocks every turn of an archived session.
+    expect([calls, archived]).toEqual([[[laptop.manager.conversationConfig('chat').sessionId, 1]], ['somebody-elses']]);
   });
 
   it('deletes the laptop half of a chat too, as soon as the laptop is reachable', async () => {

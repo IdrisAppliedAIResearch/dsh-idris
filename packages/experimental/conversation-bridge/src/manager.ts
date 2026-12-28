@@ -1837,6 +1837,7 @@ export class BridgeManager {
       ...(presets === undefined ? {} : { presets }),
       ...(this.config.preset === undefined ? {} : { preset: this.config.preset }),
       attachments: this.ctx.attachments,
+      beforeTurn: () => this.unarchive(config),
       onCreated: agent => {
         this.remember(managed);
         void this.fileSession(agent, config);
@@ -1844,7 +1845,6 @@ export class BridgeManager {
       onStarted: ids => {
         for (const id of ids) router.updateTurn(id, device, { state: 'working', detail: '' });
         this.touch();
-        void this.unarchive(config);
       },
       onProgress: (ids, progress) => {
         for (const id of ids) router.updateTurn(id, device, { progress });
@@ -1894,7 +1894,10 @@ export class BridgeManager {
     }
   }
 
-  /** A chat's session that the person has archived in the harness returns to its list when it works again, as in any messenger. */
+  /**
+   * A chat's session that the person has archived in the harness returns to its
+   * list when the chat goes on, as in any messenger. The harness starts no turn in an archived one.
+   */
   private async unarchive({ sessionId }: ConversationConfig): Promise<void> {
     const workspaces = (this.ctx as { get(name: string): unknown }).get('workspaceRegistry') as {
       readonly archivedSessionIds: readonly string[];
