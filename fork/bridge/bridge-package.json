@@ -1,0 +1,28 @@
+{
+  "name": "@deepseek-ai/dsh-conversation-bridge",
+  "description": "Desktop and laptop agents working together in one shared chat",
+  "version": "0.2.1-rc.3",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": ["@deepseek-ai/dsh-client-ui-renderer", "@deepseek-ai/dsh-client-ui-tool"]
+    }
+  },
+  "files": ["lib/index.js", "lib/client.js", "README.md"],
+  "license": "AGPL-3.0-or-later",
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/dsh-agent": "*",
+    "@deepseek-ai/dsh-llm": "*",
+    "@deepseek-ai/dsh-session": "*",
+    "@deepseek-ai/dsh-tools": "*"
+  }
+}

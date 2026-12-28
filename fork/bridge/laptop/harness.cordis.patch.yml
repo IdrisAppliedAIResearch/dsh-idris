@@ -1,0 +1,32 @@
+- id: llm-pi-ai
+  config:
+    providers:
+      local:
+        displayName: Laptop Strata
+        api: openai-completions
+        baseURL: http://127.0.0.1:8080/v1
+        headers:
+          Authorization: "Bearer local-llamaswap"
+        models:
+          - id: qwen4-35b-a3b-ud-q4-k-xl
+            name: Qwen4 local Strata
+            contextWindow: 131072
+            maxTokens: 32768
+            input: [text, image]
+      local-muse:
+        displayName: Laptop Muse Glimmer
+        api: openai-completions
+        baseURL: http://127.0.0.1:8081/v1
+        headers:
+          Authorization: "Bearer local-llamaswap"
+        models:
+          - id: muse-glimmer-1.5-30b-iq3-xxs
+            name: Muse Glimmer local Strata
+            # Must equal -c in the MuseStrata task (install-laptop-tasks.ps1). See the note there.
+            contextWindow: 218112
+            maxTokens: 32768
+            input: [text, image]
+- id: agent-default-model
+  config:
+    provider: local-muse
+    model: muse-glimmer-1.5-30b-iq3-xxs

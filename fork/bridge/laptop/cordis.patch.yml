@@ -1,0 +1,133 @@
+# The agent's own programs, commands, plugins and browser are in C:\agent-tools on the laptop. Their
+# source is agent-tools\ next to this file; deploy.py there copies them.
+- insert:
+    # Its programs on the PATH, a temporary folder of its own, and a web search without a key.
+    - id: agent-tools
+      name: file:///C:/agent-tools/plugin/index.mjs
+    # @idris/dsh-browser-tools, with a browser that also starts when nobody is signed in.
+    - id: browser-tools
+      name: file:///C:/agent-tools/plugin/browser.mjs
+      config:
+        posture: interactive
+        label: laptop-bridge
+    - id: conversation-bridge
+      name: "@deepseek-ai/dsh-conversation-bridge"
+      config:
+        device: laptop
+        dataDir: __LAPTOP_HOME__\__LAPTOP_DATA__\harness-data
+        defaultCwd: __LAPTOP_HOME__
+        # One folder per chat, for files sent with a task and files the laptop makes for it.
+        # Deleting the chat deletes its folder.
+        receivedFilesDir: __LAPTOP_HOME__\chat-files
+        host: 127.0.0.1
+        port: 4101
+        allowElevated: true
+        # Any healthy route is used as it is. With none, the script starts the default.
+        modelControl:
+          scriptPath: '__LAPTOP_HOME__\bin\switch-local-model.ps1'
+          args: [muse]
+          releaseArgs: ["off"]
+          routes:
+            - provider: local
+              model: qwen4-35b-a3b-ud-q4-k-xl
+              healthUrl: http://127.0.0.1:8080/health
+            - provider: local-muse
+              model: muse-glimmer-1.5-30b-iq3-xxs
+              healthUrl: http://127.0.0.1:8081/health
+          defaultRoute:
+            provider: local-muse
+            model: muse-glimmer-1.5-30b-iq3-xxs
+            healthUrl: http://127.0.0.1:8081/health
+          timeoutMs: 300000
+          pollIntervalMs: 2000
+        # After half an hour without work this is an ordinary laptop again: the agent stops, and with it
+        # the model, if a chat had loaded it and neither of the human's own services (DSH, OpenCode) runs.
+        idle:
+          minutes: 30
+          stopScript: '__LAPTOP_HOME__\bin\bridge-down.ps1'
+          keepModelWhile: ['http://127.0.0.1:3092/', 'http://127.0.0.1:4096/']
+        auth:
+          tokenFile: __LAPTOP_HOME__\__LAPTOP_DATA__\agent.token
+          noAuthFile: __LAPTOP_HOME__\.dsh-bridge\no-auth
+
+# What the agent is made of. This is DSH's "standard" preset without the parts that have no use here:
+# nobody watches this harness (no questions, plan mode, todo list or presented files), its model does
+# one thing at a time (no subagents or workflows), and the desktop decides
+# what is done when (no goals or schedules). Every description is read at the start of each chat.
+# After an upgrade of DSH, compare with dsh-web-app/presets/standard.patch.yml.
+- insert:
+    - id: preset-laptop
+      name: "@deepseek-ai/dsh-agent-preset"
+      config:
+        id: laptop
+        order: 0
+        plugins:
+          - id: persona
+            name: "@deepseek-ai/dsh-persona"
+            config:
+              prefix: You are a coding agent powered by the {{model}} model.
+          - id: agent-instructions
+            name: "@deepseek-ai/dsh-agent-instructions"
+            config:
+              maxBytes: 65536
+          - id: time-context
+            name: "@deepseek-ai/dsh-time-context"
+          - id: tool-pwsh
+            name: "@deepseek-ai/dsh-tool-pwsh"
+          - id: tool-jobs
+            name: "@deepseek-ai/dsh-tool-jobs"
+          - id: tool-fs
+            name: "@deepseek-ai/dsh-tool-fs"
+          - id: tool-fs-search
+            name: "@deepseek-ai/dsh-tool-fs-search"
+            config:
+              sampleOverCapGlobResults: false
+          - id: tool-web
+            name: "@deepseek-ai/dsh-tool-web"
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+          - id: compaction
+            name: cordis:group
+            group: true
+            isolate:
+              compaction: true
+              toolResultPruner: true
+            config:
+              - id: compaction-basic
+                name: "@deepseek-ai/dsh-compaction-basic"
+                config:
+                  thresholdRatio: 1
+                  headroomTokens: 8192
+                  maxTokens: 32768
+              - id: command-compact
+                name: "@deepseek-ai/dsh-command-compact"
+              - id: tool-result-pruner
+                name: "@deepseek-ai/dsh-compaction-tool-result-pruner"
+                config:
+                  thresholdChars: 8192
+                  headChars: 4096
+                  tailChars: 1024
+- id: agent-preset-registry
+  config:
+    default: laptop
+# PowerShell 7, which is what the tool's description promises the model.
+- id: pwsh-sandbox
+  config:
+    pwshPath: C:\agent-tools\pwsh\pwsh.exe
+- id: web
+  config:
+    searchProvider: keyless
+    fetchProvider: http
+# Text about developing DSH itself, and a tool for changing the working folder, which each command can name.
+- id: harness-dev-context
+  disabled: true
+- id: tool-working-directory
+  disabled: true
+
+- id: webserver
+  config:
+    host: 127.0.0.1
+    port: 43120
+- id: hmr
+  disabled: true

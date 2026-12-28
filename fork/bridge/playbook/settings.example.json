@@ -1,0 +1,41 @@
+{
+  "laptop": {
+    "ssh": "user@192.0.2.10",
+    "key": "~/.ssh/id_ed25519_laptop",
+    "home": "C:/Users/user",
+    "python": "C:/agent-tools/python/python.exe",
+    "dshPage": "https://laptop.example.ts.net:8445",
+    "dshSessions": "C:/Users/user/.dsh/sessions"
+  },
+  "model": {
+    "task": "MuseStrata",
+    "url": "http://127.0.0.1:8081",
+    "testPort": 8099,
+    "start": "C:/Users/user/bin/switch-local-model.ps1 muse",
+    "stop": "C:/Users/user/bin/switch-local-model.ps1 off"
+  },
+  "agent": {
+    "port": 4101,
+    "start": "C:/Users/user/bin/bridge-up.ps1",
+    "stop": "C:/Users/user/bin/bridge-down.ps1",
+    "settings": "C:/Users/user/.dsh-bridge/profiles/bridge-laptop/cordis.patch.yml"
+  },
+  "desktop": {
+    "chat": "http://127.0.0.1:4100",
+    "chatData": "~/agent-channel/harness-data",
+    "phonePage": "http://127.0.0.1:4098",
+    "bench": "~/agent-channel/scenarios"
+  },
+  "private": {
+    "words": [
+      "your first name",
+      "your surname",
+      "the-laptop-address",
+      "the-laptop-mac"
+    ],
+    "files": [
+      "~/agent-channel/ui.token",
+      "~/.ssh/agent-token.txt"
+    ]
+  }
+}

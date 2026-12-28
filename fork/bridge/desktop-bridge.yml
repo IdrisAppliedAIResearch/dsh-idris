@@ -1,0 +1,41 @@
+- insert:
+    - id: conversation-bridge
+      name: "@deepseek-ai/dsh-conversation-bridge"
+      config:
+        device: desktop
+        dataDir: __HOME__\agent-channel\harness-data
+        # New chats work here. The home folder itself cannot be sandboxed, so shell commands fail in it.
+        defaultCwd: __HOME__\PycharmProjects
+        host: 127.0.0.1
+        port: 4100
+        allowedHosts: ["__DESKTOP_HOST__:8446", "__DESKTOP__:8446"]
+        groupUiDir: __HOME__\agent-channel\group-ui
+        # Whatever model is loaded answers. With none, a chat message to the desktop starts this one.
+        desktopModel:
+          runningUrl: http://127.0.0.1:8000/running
+          provider: local
+          start:
+            controlUrl: http://127.0.0.1:4098
+            model: muse
+        peer:
+          tokenFile: __HOME__\.ssh\__TOKEN_FILE__
+          ssh:
+            command: C:\Windows\System32\OpenSSH\ssh.exe
+            host: __LAPTOP_ADDRESS__
+            fallbackHost: __LAPTOP_LAN__
+            user: __LAPTOP_USER__
+            keyFile: __HOME__\.ssh\__SSH_KEY__
+            knownHostsFile: __HOME__\.ssh\known_hosts
+            remotePort: 4101
+            startCommand: powershell -NoProfile -ExecutionPolicy Bypass -File __LAPTOP_HOME__\bin\bridge-up.ps1
+            stopCommand: powershell -NoProfile -ExecutionPolicy Bypass -File __LAPTOP_HOME__\bin\bridge-down.ps1
+          wake:
+            mac: __LAPTOP_MAC__
+            broadcast: __LAPTOP_BROADCAST__
+        # The chat is on the tailnet only while DSH runs.
+        serve:
+          command: C:\Program Files\Tailscale\tailscale.exe
+          httpsPort: 8446
+        auth:
+          tokenFile: __HOME__\agent-channel\ui.token
+          noAuthFile: __HOME__\agent-channel\no-auth

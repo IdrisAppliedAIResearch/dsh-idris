@@ -1,0 +1,25 @@
+# reading documents
+markitdown[pdf,docx,pptx,xlsx,xls,outlook]
+pymupdf
+rapidocr
+pillow-heif
+# writing documents
+python-docx
+python-pptx
+openpyxl
+matplotlib
+# data and web
+pandas
+duckdb
+requests
+httpx
+beautifulsoup4
+lxml
+pyyaml
+# this device
+psutil
+pywin32
+pywinauto
+mss
+# expected by habit
+pip
