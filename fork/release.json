@@ -1,0 +1,8 @@
+{
+  "settings": "settings.json",
+  "places": [
+    { "workspaces": ["packages", "vendor", "apps/web"], "to": "installed", "under": "node_modules" },
+    { "from": "apps/cli/lib", "to": "installed", "under": "lib", "built": true }
+  ],
+  "then": "Restart DSH to use it. If the page was replaced, run dsh-mobile-lock.ps1 of desktop-controls again."
+}
