@@ -55,6 +55,7 @@ Nothing of one PC belongs in a file: use `homedir()` in code, and `__NAME__` wit
 - **Everyone who can write in the shared chat can act on the laptop as its administrator.** As published, the agent there may do everything, because it is meant to maintain the laptop. It asks only before it deletes something, and whoever can write in the chat can answer that, too. If you do not want that, leave out `DSH_PERMISSION_MODE` in [step 8](bridge/playbook/README.md#step-8-the-chat) of the set-up. Keep the chat in your private network, never on the internet.
 - **Leave the chat's login on,** unless only your own devices are in that network. It asks for the text in `~/agent-channel/ui.token`; put a long random one there. Only a file `no-auth` next to it that contains `1` turns the login off.
 - **DSH's address for the phone signs in by itself.** Whoever reaches it, through [desktop-controls](https://github.com/IdrisAppliedAIResearch/desktop-controls), works as you on that computer. Private network only.
+- **Leave DSH's *Developer tools* off** (under *Plugins*, *Experimental plugins*). They open a port on the computer, and whatever connects to it can run code inside DSH, without signing in. An agent could leave its sandbox that way, and get past every guard.
 - The browser refuses private addresses, login pages and password fields. Text from a page is marked as data, but a model can still be misled by it.
 
 Please report a security problem privately, under *Security* → *Report a vulnerability*.

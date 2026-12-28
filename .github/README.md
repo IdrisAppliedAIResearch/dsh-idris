@@ -16,6 +16,8 @@ An **unofficial fork** of [DeepSeek Harness](https://github.com/deepseek-ai/deep
 
 **The shared chat gives away control.** Everyone who can write in it can act on the laptop: as published, the agent there has administrator rights and asks only before it deletes something. DSH's address for the phone signs in on behalf of whoever reaches it. So keep both in a private network, and leave the chat's login on unless only your own devices are there. How to change this is under [Security](https://github.com/IdrisAppliedAIResearch/dsh-idris/blob/idris/fork/README.md#security).
 
+**Have you set it up from the tag `idris-v1.1.0`, or before 28 December 2026?** Then take the new version on both computers. In the old one, every program on the desktop could run commands on the laptop through the chat's address: they needed an approval, but it could give that itself.
+
 ## What we changed in the harness
 
 | | `idris` | `idris-0.2.1-rc.4` |
