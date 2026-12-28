@@ -1056,3 +1056,43 @@ it('restores the account model name after login without changing the saved route
   expect(screen.getByRole('button', { name: /选择模型，当前/ }).textContent).toBe('DeepSeek FlashHigh')
   expect(directory.getSnapshot().current).toEqual(selected)
 })
+
+describe('ModelSelect sub-agent variants', () => {
+  const variantGroups: ModelDirectoryState['groups'] = [{
+    id: 'local',
+    name: 'Local llama-swap',
+    models: [
+      { id: 'qwen4-35b-a3b', name: 'Qwen4-35B-A3B NVFP4' },
+      { id: 'qwen4-35b-a3b-subagent', name: 'Qwen4-35B-A3B NVFP4 sub-agent mode (ceiling)' },
+      { id: 'muse-glimmer-1.5-30b', name: 'Muse Glimmer 1.5 30B NVFP4' },
+      { id: 'muse-glimmer-subagent', name: 'Muse Glimmer 1.5 30B NVFP4 sub-agent mode (232K ceiling)' },
+      { id: 'qwen3.8-flash-next', name: 'Qwen3.8-Flash-Next NVFP4-DQ6_K' },
+    ],
+  }]
+
+  it('hides sub-agent variants matched by id or by name, counting only visible models for search', () => {
+    const directory = createSnapshotStore(state({
+      groups: variantGroups, current: { provider: 'local', model: 'qwen4-35b-a3b' },
+    }))
+    render(<ModelSelect renderSlot={renderLabel} locked={false} available directory={directory} load={vi.fn()} select={vi.fn()} t={t} />)
+    fireEvent.click(screen.getByRole('button', { name: /选择模型/ }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /^模型/ }))
+    expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual([
+      'Qwen4-35B-A3B NVFP4', 'Muse Glimmer 1.5 30B NVFP4', 'Qwen3.8-Flash-Next NVFP4-DQ6_K',
+    ])
+    // Five catalog entries but only three visible: no search box.
+    expect(screen.queryByRole('searchbox')).toBeNull()
+    // The underlying directory is untouched — filtering is display-only.
+    expect(directory.getSnapshot().groups).toBe(variantGroups)
+  })
+
+  it('still labels the trigger when the current model is a hidden sub-agent variant', () => {
+    render(<ModelSelect renderSlot={renderLabel} locked={false} available
+      directory={createSnapshotStore(state({
+        groups: variantGroups, current: { provider: 'local', model: 'muse-glimmer-subagent' },
+      }))}
+      load={vi.fn()} select={vi.fn()} t={t} />)
+    const trigger = screen.getByRole('button', { name: /选择模型，当前 Muse Glimmer 1\.5 30B NVFP4 sub-agent mode/ })
+    expect(trigger.textContent).toContain('Muse Glimmer 1.5 30B NVFP4 sub-agent mode')
+  })
+})

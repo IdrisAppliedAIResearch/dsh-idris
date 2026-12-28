@@ -17,7 +17,9 @@
  * Model names match a case-insensitive ordered subsequence
  * within each provider group, ranked by
  * prefix, alignment score, then catalog order. Returning to the root pane
- * hands focus back to the cell that opened it. Data and submission ride the
+ * hands focus back to the cell that opened it. Sub-agent model variants are
+ * display-filtered out of the list (they stay servable by agents); a session
+ * already on one still labels the trigger. Data and submission ride the
  * same per-session ModelDirectory as the /model popup; exact-model reasoning
  * metadata and the selected effort come from the Host rather than a
  * client-owned vocabulary. A rejected selection announces through the shared
@@ -43,6 +45,7 @@ import type { PropsLocale, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/d
 import type { ModelLabelOwner, ModelSelectInjected } from './slots.ts'
 import css from './ModelSelect.module.css'
 import { orderModelProviders } from './provider-order.ts'
+import { withoutSubAgentModels } from './subagent-model.ts'
 
 /** Which pane the dropdown shows: the two-row root or one drilled-in list. */
 type Pane = 'root' | 'model' | 'effort'
@@ -94,14 +97,18 @@ export function ModelSelect(
   const id = useId()
 
   const accountProviderName = t('provider.account')
-  const groups = useMemo(() => orderModelProviders(state.groups).map(group => ({
+  // Sub-agent variants stay out of the picker (display-only; agents still
+  // serve them), but a session already sitting on one keeps its trigger and
+  // root-cell label resolved from the unfiltered catalog.
+  const allGroups = useMemo(() => orderModelProviders(state.groups).map(group => ({
     ...group,
     provider: {
       id: group.id,
       name: group.id === 'deepseek-account' ? accountProviderName : group.name,
     },
   })), [state.groups, accountProviderName])
-  const choices = useMemo(() => groups.flatMap(group =>
+  const groups = useMemo(() => withoutSubAgentModels(allGroups), [allGroups])
+  const toChoices = (list: typeof groups) => list.flatMap(group =>
     group.models.map(model => ({
       group,
       model,
@@ -112,7 +119,9 @@ export function ModelSelect(
           ? {}
           : { reasoningEffort: model.reasoning.defaultEffort },
       } satisfies ModelSelection,
-    }))), [groups])
+    })))
+  const choices = useMemo(() => toChoices(groups), [groups])
+  const allChoices = useMemo(() => toChoices(allGroups), [allGroups])
   const showSearch = choices.length > 4
   const filteredGroups = useMemo(() => groups.map(group => ({
     ...group, models: rankByName(group.models, showSearch ? query.trim() : ''),
@@ -125,8 +134,8 @@ export function ModelSelect(
   const activeModelIndex = Math.min(highlightedIndex ?? Math.max(0, currentVisibleIndex), visibleModels.length - 1)
   const selectedIndex = state.current === null
     ? -1
-    : choices.findIndex(c => c.selection.provider === state.current?.provider && c.selection.model === state.current.model)
-  const currentChoice = choices[selectedIndex]
+    : allChoices.findIndex(c => c.selection.provider === state.current?.provider && c.selection.model === state.current.model)
+  const currentChoice = allChoices[selectedIndex]
   const reasoning = currentChoice?.model.reasoning
   const effectiveEffort = state.current?.reasoningEffort ?? reasoning?.defaultEffort
   const effortLabel = currentChoice === undefined
