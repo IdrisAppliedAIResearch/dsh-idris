@@ -273,18 +273,25 @@ describe('platformAttentionDeps', () => {
     }
   }
 
-  function fakeWindow(overrides: Record<string, unknown> = {}): Window {
+  function fakeWindow(overrides: Record<string, unknown> = {}): Window & { events: Map<string, Set<() => void>> } {
+    const events = new Map<string, Set<() => void>>()
     return {
       isSecureContext: false,
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
+      addEventListener: (type: string, callback: () => void) => {
+        events.set(type, new Set([...(events.get(type) ?? []), callback]))
+      },
+      removeEventListener: (type: string, callback: () => void) => {
+        events.get(type)?.delete(callback)
+      },
       ...overrides,
-    } as unknown as Window
+      events,
+    } as unknown as Window & { events: Map<string, Set<() => void>> }
   }
 
   it('omits the chime and notification on a bare platform and wires the badge and visibility', () => {
     const { doc, events } = fakeDocument()
-    const deps = platformAttentionDeps(doc, fakeWindow())
+    const win = fakeWindow()
+    const deps = platformAttentionDeps(doc, win)
     expect(deps.playSound).toBeUndefined()
     expect(deps.notify).toBeUndefined()
     expect(deps.title()).toBe('App')
@@ -293,8 +300,12 @@ describe('platformAttentionDeps', () => {
     expect(deps.isLooking()).toBe(true)
     const dispose = deps.onVisibility(() => undefined)
     expect(events.get('visibilitychange')?.size).toBe(1)
+    expect(win.events.get('focus')?.size).toBe(1)
+    expect(win.events.get('blur')?.size).toBe(1)
     dispose()
     expect(events.get('visibilitychange')?.size).toBe(0)
+    expect(win.events.get('focus')?.size).toBe(0)
+    expect(win.events.get('blur')?.size).toBe(0)
   })
 
   it('reports not-looking when the page is hidden or unfocused', () => {

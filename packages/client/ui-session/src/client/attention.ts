@@ -202,12 +202,16 @@ export function platformAttentionDeps(doc: Document, win: Window): AttentionDeps
         return false
       }
     },
+    // Blur, not just visibilitychange: the tab can stay visible while the
+    // window loses focus (Alt+Tab to another app), which no other event reports.
     onVisibility: (callback) => {
       doc.addEventListener('visibilitychange', callback)
       win.addEventListener('focus', callback)
+      win.addEventListener('blur', callback)
       return () => {
         doc.removeEventListener('visibilitychange', callback)
         win.removeEventListener('focus', callback)
+        win.removeEventListener('blur', callback)
       }
     },
     ...(chime === undefined ? {} : { playSound: chime }),
