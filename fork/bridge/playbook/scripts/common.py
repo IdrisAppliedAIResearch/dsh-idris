@@ -144,7 +144,7 @@ def presence():
 @contextlib.contextmanager
 def conversation(title):
     """A chat for a test, removed at the end with its history."""
-    made = chat('POST', '/api/conversations', {'title': title})['conversation']['id']
+    made = chat('POST', '/api/conversations', {'title': title, 'quiet': True})['conversation']['id']      # no notifications
     try:
         yield made
     finally:
@@ -181,5 +181,5 @@ def page():
 def press(action, confirmation=None):
     """Press one of the page's laptop buttons."""
     token = http(DESKTOP['phonePage'], 'GET', '/api/status')['csrf']
-    body = {'action': action, 'request_id': str(uuid.uuid4()), **({'confirmation': confirmation} if confirmation else {})}
+    body = {'action': action, 'request_id': str(uuid.uuid4()), 'quiet': True, **({'confirmation': confirmation} if confirmation else {})}
     return http(DESKTOP['phonePage'], 'POST', '/api/laptop-action', body, {'X-Control-Token': token})
