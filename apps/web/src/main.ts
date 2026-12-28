@@ -2,6 +2,17 @@
 import '@deepseek-ai/dsh-client-ui-theme/brand-font.css'
 import { AppWebEntry, applyIndexInjections } from '@deepseek-ai/dsh-client-web'
 
+/**
+ * How long, in milliseconds, the bare browser surface holds its connection
+ * to the serve after the document has painted. A home-screen Safari launch
+ * shows the boot canvas (the host-injected boot style colors it before
+ * first paint) while the browser chrome settles; the hold gives the
+ * toolbar time to take the page's dark color scheme before the client
+ * bundles and the live stream arrive, so the dark page and dark chrome do
+ * not race on first paint.
+ */
+const BROWSER_BOOT_DELAY_MS = 1000
+
 interface DesktopBootGlobal {
   dshDesktopBoot?: {
     failed(message: string): Promise<void>
@@ -34,7 +45,14 @@ try {
       gate.resolve()
     }).catch((error: unknown) => { gate.reject(error) })
   }
-  void entry.run(desktop === undefined ? undefined : reportFailure)
+  if (desktop === undefined) {
+    // The hold: the boot page (dark canvas, spinner) paints with the
+    // document, and only BROWSER_BOOT_DELAY_MS later does the client start
+    // loading its bundles and opening its live connection to the serve.
+    void new Promise<void>(resolve => setTimeout(resolve, BROWSER_BOOT_DELAY_MS)).then(() => entry.run())
+  } else {
+    void entry.run(reportFailure)
+  }
 } catch (reason) {
   reportFailure(reason)
 }

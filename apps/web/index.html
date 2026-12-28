@@ -7,6 +7,39 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="DSH" />
+    <script>
+      // Pre-paint canvas seed. The host's boot style (injected ahead of the
+      // head content when a Host serves the page) colors the document
+      // canvas, but the shell's base sheet takes the cascade over it with a
+      // light fallback as soon as the module CSS loads, until the theme
+      // plugin's real tokens arrive. Read the host's chosen boot background
+      // out of its style row and publish it as the base background token,
+      // so the canvas keeps that color from first parse to theme
+      // activation. Bare static serves have no host rows: the seed is a
+      // no-op and the base sheet's fallback applies.
+      (function () {
+        var styles = document.head.getElementsByTagName('style')
+        var hostStyle = null
+        for (var i = 0; i < styles.length; i++) {
+          if (styles[i].textContent.indexOf('--dsh-boot-bg') !== -1) { hostStyle = styles[i]; break }
+        }
+        if (hostStyle === null) return
+        var re = /--dsh-boot-bg:(#[0-9a-fA-F]{3,8})/g
+        var values = []
+        var hit
+        while ((hit = re.exec(hostStyle.textContent)) !== null) values.push(hit[1])
+        if (values.length === 0) return
+        var value = values[0]
+        if (hostStyle.textContent.indexOf('@media') !== -1) {
+          // The system preference carries one media branch: the host body
+          // script makes the same choice, at the same instant, with the
+          // same matchMedia result.
+          var dark = typeof matchMedia !== 'undefined' && matchMedia('(prefers-color-scheme: dark)').matches
+          value = dark ? values[values.length - 1] : values[0]
+        }
+        document.documentElement.style.setProperty('--dsw-alias-bg-base', value)
+      })()
+    </script>
     <link rel="icon" type="image/svg+xml" href="/favicon-dark.svg" media="(prefers-color-scheme: dark)" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" media="(prefers-color-scheme: light)" />
     <title>DSH Local Build</title>
