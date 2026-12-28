@@ -20,7 +20,9 @@ if ($Watch) {
     }
     do {
         Set-UnattendedSleep 0
-        while (Test-Path "$launchers\*") { Start-Sleep 5 }
+        # A minute's grace. Nobody has touched the laptop for long, so Windows sends it to sleep at the very moment in which
+        # it may, and somebody who still thinks of something would hit it falling asleep.
+        for ($quiet = 0; $quiet -lt 12; $quiet++) { if (Test-Path "$launchers\*") { $quiet = -1 }; Start-Sleep 5 }
         Set-UnattendedSleep 120                                  # what Windows comes with
     } while (Test-Path "$launchers\*")
     exit

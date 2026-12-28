@@ -1,4 +1,5 @@
 import { request as httpRequest } from 'node:http';
+import { connect } from 'node:net';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import LocalAttachmentStore from '@deepseek-ai/dsh-attachment-local';
@@ -143,6 +144,36 @@ describe('chat app API', () => {
     const page = await send(desktop, 'POST', chat, { body: { kind: 'image', mime: 'text/html', data_base64: 'PGgxPg==', text: '@desktop x' } });
     const stored = await send(desktop, 'GET', `/api/media/${(page.body.message as { id: string }).id}`);
     expect(stored.headers['content-type']).toBe('application/octet-stream');
+  });
+
+  it('survives phones that drop out in the middle of anything, and keeps nothing half', async () => {
+    const pair = await makePair();
+    const desktop = await pair.startDesktop([textResponse('seen')]);
+    const sent = await send(desktop, 'POST', chat, { body: { kind: 'file', text: '@desktop look', name: 'holiday.bin', data_base64: Buffer.alloc(4 * 1024 * 1024, 7).toString('base64') } });
+    expect(sent.status).toBe(200);
+    await until(() => texts(desktop).includes('seen'), 'answer');
+    const before = texts(desktop);
+    const { hostname, port, host } = new URL(desktop.base);
+    const file = `/api/files/${desktop.manager.messages('chat')[0]!.id}/0`;
+    const message = JSON.stringify({ text: '@desktop this never arrives as a whole' });
+    const upload = JSON.stringify({ kind: 'file', text: '@desktop nor does this', name: 'x.bin', data_base64: 'QUJD'.repeat(400_000) });
+    const post = (body: string, part: number): string => `POST ${chat} HTTP/1.1\r\nHost: ${host}\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n${body.slice(0, part)}`;
+    const requests = [
+      `GET /api/state?conversation=chat&wait=20&since=${desktop.manager.version} HTTP/1.1\r\nHost: ${host}\r\n\r\n`, `GET ${file} HTTP/1.1\r\nHost: ${host}\r\n\r\n`, `GET ${file}?download=1 HTTP/1.1\r\nHost: ${host}\r\n\r\n`,
+      `GET ${chat} HTTP/1.1\r\nHost: ${host}\r\n`, post(message, message.length - 5), post(upload, 900_000),
+    ];
+    for (let round = 0; round < 90; round += 1) {
+      await new Promise<void>(resolve => {
+        const socket = connect(Number(port), hostname, () => {
+          socket.write(requests[round % requests.length]!);
+          setTimeout(() => { socket.resetAndDestroy(); }, round % 7);
+        });
+        socket.on('error', () => undefined).on('close', () => { resolve(); });
+      });
+    }
+    expect((await send(desktop, 'GET', '/api/status')).status).toBe(200);
+    expect(texts(desktop)).toEqual(before);
+    expect((await send(desktop, 'GET', file)).raw).toHaveLength(4 * 1024 * 1024);
   });
 
   it('runs a command only after approval, once, and never a denied one', async () => {

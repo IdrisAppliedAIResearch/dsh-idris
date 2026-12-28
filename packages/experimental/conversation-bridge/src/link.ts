@@ -31,7 +31,12 @@ export interface PeerLinkOptions {
   readonly log: (message: string) => void;
   /** Whether an address accepts SSH connections. Replaced in tests. */
   readonly probe?: (host: string) => Promise<boolean>;
+  /** Runs a command on the laptop. Replaced in tests. */
+  readonly run?: (command: string) => Promise<void>;
 }
+
+/** The laptop dropped off while a command ran there. Nobody knows how far it got. */
+export class ConnectionLost extends Error {}
 
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const RESTART_INTERVAL_MS = 60_000;
@@ -247,6 +252,8 @@ export class PeerLink {
     try {
       await this.runRemote(ssh, ssh.startCommand);
     } catch (startError: unknown) {
+      // It may have fallen asleep right then, because nothing had kept it awake. Then wake it and try again at once.
+      if (startError instanceof ConnectionLost) this.lastStart = 0;
       this.options.log(`laptop bridge start failed: ${errorText(startError)}`);
       this.set('stopped', `The laptop agent did not start: ${errorText(startError)}`);
     }
@@ -318,8 +325,11 @@ export class PeerLink {
   }
 
   private async runRemote(ssh: SshConfig, command: string): Promise<void> {
+    if (this.options.run !== undefined) { await this.options.run(command); return; }
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(ssh.command, [...this.sshOptions(ssh), `${ssh.user}@${this.host ?? ssh.host}`, command], {
+      const child = spawn(ssh.command, [
+        ...this.sshOptions(ssh), '-o', 'ServerAliveInterval=4', '-o', 'ServerAliveCountMax=3', `${ssh.user}@${this.host ?? ssh.host}`, command,
+      ], {
         stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, timeout: 60_000,
       });
       let output = '';
@@ -329,7 +339,9 @@ export class PeerLink {
       child.once('error', reject).once('exit', code => {
         if (code === 0) { resolve(); return; }
         const lines = output.split(/\r?\n/).filter(line => line.trim() !== '' && !line.startsWith('**'));
-        reject(new Error(lines.join(' ').trim().slice(-300) || `exit code ${code ?? 'timeout'}`));
+        const reason = lines.join(' ').trim().slice(-300) || `exit code ${code ?? 'timeout'}`;
+        // ssh ends with 255 when its connection breaks, and without a code when it had to be stopped.
+        reject(code === 255 || code === null ? new ConnectionLost(reason) : new Error(reason));
       });
     });
   }

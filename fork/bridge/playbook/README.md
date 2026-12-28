@@ -273,6 +273,7 @@ All of these happened.
 | --- | --- | --- |
 | After a restart nobody can reach it until somebody signs in | Tailscale runs in the user's session | `tailscale set --unattended=true` |
 | It falls asleep two minutes after a remote wake, in the middle of work (`Sleep Reason: System Idle`) | A hidden timeout for a wake with nobody there. It ignores programs that ask to stay awake. | `stay-awake.ps1`, step 3 |
+| A message sent right after the laptop was freed takes a minute longer | Nothing kept it awake any more, and nobody had touched it for hours, so Windows sent it to sleep at once: in the middle of the start command. ssh then waited for a dead connection | `stay-awake.ps1` leaves a minute's grace. The start command uses `ServerAliveInterval`, so a broken connection shows after about 12 s, and the start is tried again at once |
 | It wakes up for no reason | An attempt to reach its address in the home network is enough | Use that address only when there is work |
 | The wake packet does nothing | It was shut down, not asleep | Sleep |
 | The safety timer of the sleep test did not wake it | `powercfg /waketimers` showed none. The reason was not found. | The test checks this and stops. Have somebody near the power button. |

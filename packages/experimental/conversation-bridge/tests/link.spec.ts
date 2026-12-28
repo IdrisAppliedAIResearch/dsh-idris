@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { GuardedProcess, PeerLink } from '../src/link.ts';
+import { ConnectionLost, GuardedProcess, PeerLink } from '../src/link.ts';
 import { cleanup, pause, until } from './support.ts';
 
 const alive = (pid: number): boolean => {
@@ -71,5 +71,28 @@ describe('PeerLink', () => {
     await link.kick();
     expect(tried).toEqual(['tailnet', 'tailnet', 'local']);
     expect(link.status.state).toBe('offline');
+  });
+
+  it('starts the laptop agent again at once if the connection broke meanwhile, and otherwise not before a minute', async () => {
+    const starts: string[] = [];
+    let failure: Error = new ConnectionLost('exit code 255');
+    const link = new PeerLink({
+      config: {
+        tokenFile: 'token', pollIntervalMs: 60_000, baseUrl: 'http://127.0.0.1:1',
+        ssh: { command: 'ssh', user: 'me', host: 'tailnet', keyFile: 'key', knownHostsFile: 'hosts', remotePort: 1, startCommand: 'start' },
+      },
+      client: { health: () => Promise.reject(new Error('nobody listens')) } as never,
+      demanded: () => true, exchange: async () => undefined, sweep: () => undefined, onChange: () => undefined, log: () => undefined,
+      probe: () => Promise.resolve(true), run: command => { starts.push(command); return Promise.reject(failure); },
+    });
+    cleanup(() => { link.stop(); });
+    await link.kick();
+    await link.kick();
+    expect(starts).toEqual(['start', 'start']);
+    failure = new Error('port 4101 is in use');
+    await link.kick();
+    await link.kick();
+    expect(starts).toHaveLength(3);
+    expect(link.status).toMatchObject({ state: 'stopped', detail: 'The laptop agent did not start: port 4101 is in use' });
   });
 });

@@ -340,6 +340,8 @@ export class SessionBinding {
 
   /** Load the session, or create it on first use. */
   async ensure(): Promise<Agent> {
+    // Somebody may still be handing over a message. The next harness would then share the session's log with this one.
+    if (this.disposed) throw new Error('the harness is stopping');
     const live = this.live();
     if (live === undefined) this.opening ??= this.open().finally(() => { this.opening = undefined; });
     const agent = live ?? await this.opening!;

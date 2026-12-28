@@ -121,6 +121,26 @@ describe('keeping chats', () => {
     expect([calls, archived]).toEqual([[[laptop.manager.conversationConfig('chat').sessionId, 1]], ['somebody-elses']]);
   });
 
+  it('opens no session any more once the harness stops, although a message is just being handed over', async () => {
+    const pair = await makePair();
+    let handingOver = false;
+    let goOn = (): void => undefined;
+    const workspaceRegistry = {
+      get archivedSessionIds() { return ['laptop-session']; },
+      resolveByPath: () => Promise.resolve(undefined),
+      unarchiveSession: () => { handingOver = true; return new Promise<void>(resolve => { goOn = resolve; }); },
+    };
+    const laptop = await pair.startLaptop([textResponse('too late')], ctx => { ctx.provide('workspaceRegistry', workspaceRegistry); });
+    const desktop = await pair.startDesktop([]);
+    desktop.manager.sendHuman('chat', { text: '@laptop hello' });
+    await until(() => handingOver, 'handing over');
+    await laptop.stop();
+    goOn();
+    await pause(50);
+    // The next harness opens the same session, and two would write into its log.
+    expect(laptop.agent()).toBeUndefined();
+  });
+
   it('deletes the laptop half of a chat too, as soon as the laptop is reachable', async () => {
     const pair = await makePair();
     const laptop = await pair.startLaptop([textResponse('laptop here')]);
