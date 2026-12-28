@@ -3,13 +3,19 @@
  */
 
 import { z } from 'zod'
-import { lastAssistantStreamChunk, type TokenUsage } from '@deepseek-ai/dsh-llm'
+import { lastAssistantStreamChunk, type ImageBlock, type LlmImageRequestPricing, type Message, type TokenUsage } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-llm-retry/types'
-import { SessionSeq } from '@deepseek-ai/dsh-session'
+import type {} from '@deepseek-ai/dsh-compaction-image-offload/projection'
+import { deriveEventMessage, isSurfaceEvent, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ProjectionDefinition } from '@deepseek-ai/dsh-session-projection'
 import type { ContextPressureProjection, TokenUsageProjection } from './projection.ts'
 import { foldSurfaceProjection } from './surface-projection.ts'
+import { analyzeNode, type MeterSurfaceNode } from './surface-fold.ts'
+import { priceSurface } from './route-pricing.ts'
+import { estimateMessage } from './estimate.ts'
+
+const tokenCount = z.number().int().nonnegative()
 
 const zeroBuckets = (): TokenUsageProjection => ({
   uncachedInputTokens: 0,
@@ -216,3 +222,320 @@ export const contextPressureProjectionDefinition = {
     }),
   },
 } satisfies ProjectionDefinition<'contextPressure', ContextPressureState>
+
+/** Synchronous route pricing used by the route-aware occupancy projection. */
+export interface ContextPressurePricing {
+  imageRequestPricing(provider: string, model: string): LlmImageRequestPricing | undefined
+}
+
+interface RouteImageNode {
+  readonly seq: SessionSeq
+  readonly heuristicTokens: number
+  readonly imageStructuralTokens: number
+  readonly imageFreeTokens: number
+  readonly images: readonly ImageBlock[]
+}
+
+interface RouteClaim {
+  readonly start: SessionSeq
+  readonly end: SessionSeq
+  readonly tokens: number
+  readonly imageHeuristicTokens: number
+  readonly imageTokens: number
+  readonly seqs: SessionSeq[]
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return isNonNegativeInteger(value) && value > 0
+}
+
+function isImageAttachment(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  return typeof value.attachmentId === 'string'
+    && typeof value.mediaType === 'string'
+    && isNonNegativeInteger(value.bytes)
+    && isPositiveInteger(value.width)
+    && isPositiveInteger(value.height)
+    && (value.name === undefined || typeof value.name === 'string')
+    && (value.originalDimensions === undefined || (
+      isRecord(value.originalDimensions)
+      && isPositiveInteger(value.originalDimensions.width)
+      && isPositiveInteger(value.originalDimensions.height)
+    ))
+}
+
+function isImageBlock(value: unknown): value is ImageBlock {
+  return isRecord(value)
+    && value.type === 'image'
+    && isImageAttachment(value.attachment)
+    && (value.offloaded === undefined || value.offloaded === true)
+}
+
+function isRouteImageNode(value: unknown): value is RouteImageNode {
+  return isRecord(value)
+    && isNonNegativeInteger(value.seq)
+    && isNonNegativeInteger(value.heuristicTokens)
+    && isNonNegativeInteger(value.imageStructuralTokens)
+    && isNonNegativeInteger(value.imageFreeTokens)
+    && Array.isArray(value.images)
+    && value.images.every(isImageBlock)
+}
+
+const routeImageNodeSchema: z.ZodType<RouteImageNode> = z.custom<RouteImageNode>(isRouteImageNode)
+const routeSeqSchema = z.number().int().nonnegative().transform(SessionSeq)
+const routeClaimSchema = z.object({
+  start: routeSeqSchema,
+  end: routeSeqSchema,
+  tokens: tokenCount,
+  imageHeuristicTokens: tokenCount,
+  imageTokens: tokenCount,
+  seqs: z.array(routeSeqSchema),
+}).strict()
+const routeSchema = z.object({ provider: z.string(), model: z.string() }).strict()
+const routePressureSchema: z.ZodType<ContextPressureProjection> = z.object({
+  pressureTokens: tokenCount.optional(),
+  projectedTokens: tokenCount.optional(),
+  contextWindow: z.number().int().positive().optional(),
+  imageTokens: tokenCount.optional(),
+  imageHeuristicTokens: tokenCount.optional(),
+}).strict().transform(({ pressureTokens, projectedTokens, contextWindow, imageTokens, imageHeuristicTokens }) => ({
+  ...pressureTokens === undefined ? {} : { pressureTokens },
+  ...projectedTokens === undefined ? {} : { projectedTokens },
+  ...contextWindow === undefined ? {} : { contextWindow },
+  ...imageTokens === undefined ? {} : { imageTokens },
+  ...imageHeuristicTokens === undefined ? {} : { imageHeuristicTokens },
+}))
+const routeContextPressureStateSchema = contextPressureStateSchema.extend({
+  routeSurfaceTokens: tokenCount,
+  sampledRouteSurfaceTokens: tokenCount.optional(),
+  route: routeSchema.optional(),
+  routeImages: z.record(z.string(), routeImageNodeSchema),
+  routeClaim: routeClaimSchema.optional(),
+  imageHeuristicTokens: tokenCount,
+  imageTokens: tokenCount,
+})
+
+export type RouteContextPressureState = z.infer<typeof routeContextPressureStateSchema>
+
+type Route = RouteContextPressureState['route']
+
+function sameRoute(left: Route, right: Route): boolean {
+  return left?.provider === right?.provider && left?.model === right?.model
+}
+
+function withoutImages(message: Message): Message {
+  return { ...message, content: message.content.filter(block => block.type !== 'image') }
+}
+
+/**
+ * Route-aware occupancy projection. The existing heuristic fold remains the
+ * source of provider anchoring and shadow-claim lifecycle; this unit adds the
+ * route-priced surface and the image composition needed by the status UI.
+ */
+export function createContextPressureProjectionDefinition(
+  pricing?: ContextPressurePricing,
+) {
+  const routePrice = (route: Route, node: RouteImageNode): number => {
+    const imagePricing = route === undefined
+      ? undefined
+      : pricing?.imageRequestPricing(route.provider, route.model)
+    return priceSurface([{
+      seq: node.seq,
+      heuristicTokens: node.heuristicTokens,
+      imageStructuralTokens: node.imageStructuralTokens,
+      fileStructuralTokens: 0,
+      images: node.images,
+      files: [],
+    }], imagePricing).nodes[0]!.tokens
+  }
+
+  const routeNode = (seq: SessionSeq, message: Message): RouteImageNode | undefined => {
+    const node: MeterSurfaceNode = analyzeNode(seq, message)
+    if (node.images.length === 0) return undefined
+    return {
+      seq: node.seq,
+      heuristicTokens: node.heuristicTokens,
+      imageStructuralTokens: node.imageStructuralTokens,
+      imageFreeTokens: estimateMessage(withoutImages(message)),
+      images: node.images,
+    }
+  }
+
+  const imageContribution = (route: Route, node: RouteImageNode): number =>
+    routePrice(route, node) - node.imageFreeTokens
+
+  const repriceRoute = (state: RouteContextPressureState, route: Route): RouteContextPressureState => {
+    if (sameRoute(state.route, route)) return state
+    let routeSurfaceTokens = state.routeSurfaceTokens
+    let imageTokens = state.imageTokens
+    for (const node of Object.values(state.routeImages)) {
+      routeSurfaceTokens += routePrice(route, node) - routePrice(state.route, node)
+      imageTokens += imageContribution(route, node) - imageContribution(state.route, node)
+    }
+    return { ...state, route, routeSurfaceTokens, imageTokens }
+  }
+
+  const applyOffload = (state: RouteContextPressureState, event: SessionEvent<'image/offload'>): RouteContextPressureState => {
+    const targets = new Map(event.data.targets.map(target => [String(target.seq), new Set(target.imageIndexes)]))
+    let routeSurfaceTokens = state.routeSurfaceTokens
+    let imageTokens = state.imageTokens
+    let routeImages = state.routeImages
+    let changed = false
+    for (const [seq, indexes] of targets) {
+      const node = routeImages[seq]
+      if (node === undefined) continue
+      const updated: RouteImageNode = {
+        ...node,
+        images: node.images.map((image, index) => indexes.has(index) ? { ...image, offloaded: true as const } : image),
+      }
+      routeSurfaceTokens += routePrice(state.route, updated) - routePrice(state.route, node)
+      imageTokens += imageContribution(state.route, updated) - imageContribution(state.route, node)
+      if (routeImages === state.routeImages) routeImages = { ...routeImages }
+      routeImages[seq] = updated
+      changed = true
+    }
+    return changed ? { ...state, routeSurfaceTokens, imageTokens, routeImages } : state
+  }
+
+  const shadowClaim = (state: RouteContextPressureState, event: SessionEvent<'compaction/summary' | 'compaction/prune'>): RouteClaim => {
+    let tokens = event.data.shadowedTokenCount
+    let imageHeuristicTokens = 0
+    let imageTokens = 0
+    for (const seq of event.data.shadowedSeqs) {
+      const node = state.routeImages[String(seq)]
+      if (node === undefined) continue
+      imageHeuristicTokens += node.imageStructuralTokens
+      imageTokens += imageContribution(state.route, node)
+      tokens += imageContribution(state.route, node) - node.imageStructuralTokens
+    }
+    return {
+      start: event.data.shadowedRange.start,
+      end: event.data.shadowedRange.end,
+      tokens,
+      imageHeuristicTokens,
+      imageTokens,
+      seqs: [...event.data.shadowedSeqs],
+    }
+  }
+
+  const applySurface = (state: RouteContextPressureState, event: SessionEvent): RouteContextPressureState => {
+    if (!isSurfaceEvent(event)) return state
+    const message = deriveEventMessage(event)
+    const node = message === null ? undefined : routeNode(event.seq, message)
+    const nextRouteTokens = message === null
+      ? 0
+      : node === undefined ? estimateMessage(message) : routePrice(state.route, node)
+    if (event.surfaceOp === 'append') {
+      return {
+        ...state,
+        routeSurfaceTokens: state.routeSurfaceTokens + nextRouteTokens,
+        routeImages: node === undefined ? state.routeImages : { ...state.routeImages, [String(event.seq)]: node },
+        imageHeuristicTokens: state.imageHeuristicTokens + (node?.imageStructuralTokens ?? 0),
+        imageTokens: state.imageTokens + (node === undefined ? 0 : imageContribution(state.route, node)),
+      }
+    }
+    if (state.claim === undefined) return state
+    const claim: RouteClaim = state.routeClaim ?? {
+      start: state.claim.start,
+      end: state.claim.end,
+      tokens: state.claim.tokens,
+      imageHeuristicTokens: 0,
+      imageTokens: 0,
+      seqs: [],
+    }
+    const routeImages = { ...state.routeImages }
+    for (const seq of claim.seqs) delete routeImages[String(seq)]
+    if (node !== undefined) routeImages[String(event.seq)] = node
+    return {
+      ...state,
+      routeSurfaceTokens: state.routeSurfaceTokens - claim.tokens + nextRouteTokens,
+      routeImages,
+      imageHeuristicTokens: state.imageHeuristicTokens - claim.imageHeuristicTokens + (node?.imageStructuralTokens ?? 0),
+      imageTokens: state.imageTokens - claim.imageTokens + (node === undefined ? 0 : imageContribution(state.route, node)),
+    }
+  }
+
+  return {
+    key: 'contextPressure',
+    stateSchema: routeContextPressureStateSchema,
+    stateVersion: 6,
+    init: () => ({
+      ...contextPressureProjectionDefinition.init(),
+      routeSurfaceTokens: 0,
+      routeImages: {},
+      imageHeuristicTokens: 0,
+      imageTokens: 0,
+    }),
+    apply: (state, event) => {
+      const baseState: ContextPressureState = {
+        contextWindow: state.contextWindow,
+        pressureTokens: state.pressureTokens,
+        surfaceTokens: state.surfaceTokens,
+        sampledSurfaceTokens: state.sampledSurfaceTokens,
+        claim: state.claim,
+      }
+      const heuristicNext = contextPressureProjectionDefinition.apply(baseState, event)
+      const nextClaim = foldSurfaceProjection(state.claim, event).claim
+      const withRouteFields = (heuristic: ContextPressureState, route: RouteContextPressureState): RouteContextPressureState => ({
+        ...heuristic,
+        routeSurfaceTokens: route.routeSurfaceTokens,
+        sampledRouteSurfaceTokens: route.sampledRouteSurfaceTokens,
+        route: route.route,
+        routeImages: route.routeImages,
+        routeClaim: route.routeClaim,
+        imageHeuristicTokens: route.imageHeuristicTokens,
+        imageTokens: route.imageTokens,
+      })
+      let routeNext = state
+      if (event.type === 'request/header') {
+        const route = event.data.header.config === undefined ? undefined : {
+          provider: event.data.header.config.provider,
+          model: event.data.header.config.model,
+        }
+        routeNext = repriceRoute(routeNext, route)
+      }
+      if (event.type === 'image/offload') routeNext = applyOffload(routeNext, event)
+      if (usageOf(event) !== undefined
+        && (heuristicNext.pressureTokens !== state.pressureTokens
+          || heuristicNext.sampledSurfaceTokens !== state.sampledSurfaceTokens)) {
+        routeNext = { ...routeNext, sampledRouteSurfaceTokens: routeNext.routeSurfaceTokens }
+      }
+      routeNext = applySurface(routeNext, event)
+      if (nextClaim !== undefined) {
+        if (event.type === 'compaction/summary' || event.type === 'compaction/prune') {
+          routeNext = { ...routeNext, routeClaim: shadowClaim(routeNext, event) }
+        }
+      } else if (state.routeClaim !== undefined) {
+        routeNext = { ...routeNext, routeClaim: undefined }
+      }
+      if (routeNext === state && heuristicNext === baseState) return state
+      if (routeNext === state) return withRouteFields(heuristicNext, state)
+      if (heuristicNext === baseState) return routeNext
+      return withRouteFields(heuristicNext, routeNext)
+    },
+    wire: {
+      viewSchema: routePressureSchema,
+      view: ({ contextWindow, pressureTokens, routeSurfaceTokens, sampledRouteSurfaceTokens, imageTokens, imageHeuristicTokens }) => ({
+        ...contextWindow === undefined ? {} : { contextWindow },
+        ...pressureTokens === undefined ? {} : { pressureTokens },
+        ...pressureTokens === undefined || sampledRouteSurfaceTokens === undefined
+          ? {}
+          : {
+            projectedTokens: Math.max(0, pressureTokens + routeSurfaceTokens - sampledRouteSurfaceTokens),
+            ...imageTokens > 0 ? { imageTokens } : {},
+            ...imageHeuristicTokens > 0 ? { imageHeuristicTokens } : {},
+          },
+      }),
+    },
+  } satisfies ProjectionDefinition<'contextPressure', RouteContextPressureState>
+}
+
+export const routeContextPressureProjectionDefinition = createContextPressureProjectionDefinition()

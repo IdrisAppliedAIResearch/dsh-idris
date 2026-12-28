@@ -32,6 +32,8 @@ const ROWS = [
   { key: 'messageTokens', label: 'context.messages', color: css.colorMessages },
 ] as const
 
+const IMAGE_ROW = { key: 'imageTokens', label: 'context.images', color: css.colorImages } as const
+
 /**
  * Format a token count for the compact context panel.
  * @param value - token count.
@@ -97,12 +99,21 @@ export function ContextMeter({ useProjection, t }: ContextMeterProps) {
   // breakdown only proportions its colored parts. A zero-width part is dropped
   // instead of rendered: `.segment`'s min-width keeps a hairline part visible,
   // which at 0% occupancy would draw a filled bar over an empty context.
-  const breakdownTotal = breakdown === undefined
-    ? 0
-    : breakdown.systemTokens + breakdown.toolsTokens + breakdown.messageTokens
-  const parts = breakdown === undefined || breakdownTotal === 0
+  const imageHeuristicTokens = pressure?.imageHeuristicTokens ?? 0
+  const imageTokens = pressure?.imageTokens ?? 0
+  const rows = breakdown === undefined ? [] : [
+    ...ROWS.map(row => ({
+      ...row,
+      value: row.key === 'messageTokens'
+        ? Math.max(0, breakdown.messageTokens - imageHeuristicTokens)
+        : breakdown[row.key],
+    })),
+    ...imageHeuristicTokens > 0 ? [{ ...IMAGE_ROW, value: imageTokens }] : [],
+  ]
+  const breakdownTotal = rows.reduce((total, row) => total + row.value, 0)
+  const parts = rows.length === 0 || breakdownTotal === 0
     ? [{ key: 'total', color: undefined, width: percent }]
-    : ROWS.map(row => ({ key: row.key, color: row.color, width: percent * breakdown[row.key] / breakdownTotal }))
+    : rows.map(row => ({ key: row.key, color: row.color, width: percent * row.value / breakdownTotal }))
   const segments = parts.filter(part => part.width > 0)
 
   return (
@@ -159,15 +170,15 @@ export function ContextMeter({ useProjection, t }: ContextMeterProps) {
               />
             ))}
           </div>
-          {breakdown !== undefined && (
+          {rows.length > 0 && (
             <dl className={css.rows}>
-              {ROWS.map(row => (
+              {rows.map(row => (
                 <div key={row.key} className={css.row}>
                   <dt>
                     <span className={`${css.swatch} ${row.color}`} aria-hidden />
                     {t(row.label)}
                   </dt>
-                  <dd>{`~${formatTokens(breakdown[row.key], t)}`}</dd>
+                  <dd>{`~${formatTokens(row.value, t)}`}</dd>
                 </div>
               ))}
             </dl>

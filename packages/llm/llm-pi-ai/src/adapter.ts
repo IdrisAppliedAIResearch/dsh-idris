@@ -47,6 +47,7 @@ import {
 import type {
   GenerateOptions,
   ImageAttachmentAccess,
+  LlmImageRequestPricing,
   LlmModelInfo,
   LlmProviderInfo,
   LlmResolvedModelInfo,
@@ -62,6 +63,7 @@ import type { ResolvedPiAiProviderProfile } from './config.ts'
 import { requestImageTarget, toPiContext } from './context.ts'
 import { conversationUpdates, createModels, getSupportedThinkingLevels } from './models.ts'
 import { toStreamChunks } from './stream.ts'
+import { piAiVisionImagePricing } from './vision-tokens.ts'
 
 /**
  * Initially active declaration added to an Anthropic request whose projected
@@ -240,6 +242,31 @@ export class PiAiAdapter extends LlmAdapter {
     this.modelOf(snapshot, provider, model)
     const profile = this.profileOf(snapshot, provider)
     return requestImageTarget(image, { maxPixels: profile.requestImagePixelBudget, maxBytes: profile.requestImageMaxBytes })
+  }
+
+  /**
+   * Per-model visual-token pricing for one local vision route. The route's
+   * model id selects the family rule from {@link piAiVisionImagePricing}; a
+   * model this snapshot does not resolve, or one without the image modality,
+   * declares none so the token meter keeps its fixed heuristic.
+   */
+  override imageRequestPricing(provider: string, model: string): LlmImageRequestPricing | undefined {
+    const snapshot = this.current()
+    let resolved: Model<Api>
+    try {
+      resolved = this.modelOf(snapshot, provider, model)
+    } catch {
+      return undefined
+    }
+    if (!resolved.input.includes('image')) return undefined
+    const profile = this.profileOf(snapshot, provider)
+    const attachments = this.config.resolveAttachments?.()
+    return piAiVisionImagePricing({
+      modelId: model,
+      pixelBudget: profile.requestImagePixelBudget,
+      maxBytes: profile.requestImageMaxBytes,
+      resolveAccess: ref => attachments === undefined ? undefined : this.config.resolveImageAccess?.(attachments, ref),
+    })
   }
 
   /**
