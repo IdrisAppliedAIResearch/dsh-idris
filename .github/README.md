@@ -61,7 +61,7 @@ node fork/release.mjs apply    # copies it, and keeps what it replaces
 node fork/release.mjs back     # undoes the last release
 ```
 
-It needs a commit for everything it installs, and never restarts anything. The same command on `idris` installs the plugins, skills and the bridge.
+It needs a commit for everything it installs, and never restarts anything. The same command on `idris` installs the plugins, skills and the bridge. **A bare `npm install -g` of DSH deletes all of that again,** the removal guard among them: copy its folder aside first, and release before an agent runs.
 
 ## License
 

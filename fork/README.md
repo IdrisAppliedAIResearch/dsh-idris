@@ -34,7 +34,7 @@ You need Windows, [Node.js](https://nodejs.org) 24 and DSH 0.2.1-rc.4.
 3. The browser and the research plugin use the tools of [opencode-toolkit](https://github.com/IdrisAppliedAIResearch/opencode-toolkit). Set them up as its readme says; if you do not use OpenCode, give it only the folder for `tools`.
 4. Add the plugins you want to your profile, as in [examples](examples), and restart DSH.
 
-Three plugins have tables with model names (`dsh-image-pricing`, `dsh-parent-model`, `dsh-teammate-ceiling`). Put yours in. `dsh-delegate-muse` changes the settings of a local model server and restarts it through [desktop-controls](https://github.com/IdrisAppliedAIResearch/desktop-controls); leave its entry out if you have neither. The skills for software updates and the GPU test window name the scripts that start and stop our models, which are not published. Put yours in. **An update of DSH removes its plugins:** release again afterwards.
+Three plugins have tables with model names (`dsh-image-pricing`, `dsh-parent-model`, `dsh-teammate-ceiling`). Put yours in. `dsh-delegate-muse` changes the settings of a local model server and restarts it through [desktop-controls](https://github.com/IdrisAppliedAIResearch/desktop-controls); leave its entry out if you have neither. The skills for software updates and the GPU test window name the scripts that start and stop our models, which are not published. Put yours in. **Never update DSH with a bare `npm install -g`:** npm deletes everything that was put into its folder, the removal guard among them. Copy the folder aside first, release again before an agent runs, and then check what the skill [software-update](skills/software-update/SKILL.md) lists.
 
 ## Work on it
 

@@ -75,8 +75,13 @@ description: Use when asked to check a new release of installed software, decide
   Engine log `logs\strata-next.engine.log` is append-only — read the LAST session block. Health:
   `GET :8000/upstream/<model>/health`.
 - **DSH (DeepSeek Harness)** — npm global package
-  `__HOME__\AppData\Roaming\npm\node_modules\@deepseek-ai\dsh` (prebuilt dist; no source
-  tree). Update with `npm install -g @deepseek-ai/dsh@<version>`. After ANY DSH update, re-run
+  `__HOME__\AppData\Roaming\npm\node_modules\@deepseek-ai\dsh`, customised in place: parts of
+  the web UI, sessions that can be deleted and rewound, and our plugins in its
+  `node_modules\@idris`, the deletion guard among them. **NEVER run a bare
+  `npm install -g @deepseek-ai/dsh@<version>`: npm replaces the folder and silently deletes all of
+  that.** The way to a new version: copy the whole folder aside, then rebase our source and release
+  it, see "A new upstream release" at https://github.com/IdrisAppliedAIResearch/dsh-idris.
+  After ANY DSH update, re-run
   `powershell -NoProfile -ExecutionPolicy Bypass -File __HOME__\llm-control\dsh-mobile-lock.ps1`
   (it restores the phone viewport lock + mobile rail into the fresh `dsh-web-frontend/dist`, and
   copies the rail enhancer; no server restart needed — the web UI is served from disk per
@@ -84,6 +89,16 @@ description: Use when asked to check a new release of installed software, decide
   (Desktop Controls → DSH card, or the port-3081 listener) interrupts in-flight DSH turns; saved
   sessions resume from the DSH UI. Launcher: `__HOME__\llm-control\serve-dsh-web.ps1`.
   Its launch token is printed to the `logs\dsh-web-*.out.log` file.
+- **After every update of DSH or OpenCode**, before you call it done:
+  1. If the owner lock is installed (`%LOCALAPPDATA%\owner-lock`), in the folder of its project:
+     `node install\guards.mjs apply`, restart what it names, then `node install\guards.mjs check` must
+     say "has it" for every part. Otherwise a deletion no longer needs the owner's Face ID, and
+     nothing shows it. If it says "CANNOT get it", stop and tell the owner.
+  2. `curl.exe http://127.0.0.1:9230/json/version` must fail. DSH's debugger there runs code for every
+     program on the PC, past the sandbox and the guard. It is off in `~/.dsh/profiles/web`.
+  3. The chat plugin still fits, in the folder of dsh-idris:
+     `node node_modules/typescript/bin/tsc -p packages/experimental/conversation-bridge/tsconfig.installed.json --noEmit`
+  4. `python __HOME__\llm-control\laptop\sync-laptop.py apply` gives the laptop the same state.
 - **Desktop Controls / phone UI** — `__HOME__\llm-control` (`phone-control.py`, port 4098);
   see the update-desktop-ui skill for its edit/deploy workflow.
 
