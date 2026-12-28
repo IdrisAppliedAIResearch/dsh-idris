@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stops a commit that adds a secret or a private detail. Without "pnpm install": git config core.hooksPath fork/hooks
+node fork/check-private.mjs --staged --added

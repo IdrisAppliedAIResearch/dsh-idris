@@ -1,0 +1,9 @@
+# Our own check, next to upstream's hooks in lefthook.yml.
+pre-commit:
+  jobs:
+    - name: private details
+      run: node fork/check-private.mjs --staged --added
+commit-msg:
+  jobs:
+    - name: private details
+      run: node fork/check-private.mjs --message {1}

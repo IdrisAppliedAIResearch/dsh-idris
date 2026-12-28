@@ -1,0 +1,2 @@
+#!/bin/sh
+node fork/check-private.mjs --message "$1"

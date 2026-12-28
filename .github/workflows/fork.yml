@@ -1,0 +1,53 @@
+name: Fork
+on:
+  push:
+    branches: ['idris*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - name: none of DeepSeek's workflows is here
+        run: '! ls .github/workflows | grep -vxE "(fork|plugins)\.yml"'
+      - name: where our work begins
+        run: |
+          git remote add upstream https://github.com/deepseek-ai/deepseek-harness.git
+          git fetch -q --no-tags --filter=blob:none upstream master
+          echo "BASE=$(git merge-base HEAD upstream/master)" >> "$GITHUB_ENV"
+      - name: private details in what we added
+        run: node fork/check-private.mjs --since "$BASE"
+      - name: gitleaks, over our commits
+        run: |
+          curl -sSfL -o gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz" | sha256sum -c
+          tar -xzf gitleaks.tar.gz gitleaks
+          ./gitleaks git --redact --no-banner --log-opts="$BASE..HEAD" .
+  tests:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: corepack enable && pnpm install --frozen-lockfile --ignore-scripts
+      - name: a link that otherwise only a full build makes
+        run: |
+          node -e "fs.mkdirSync('node_modules/@deepseek-ai', { recursive: true }); fs.symlinkSync(path.resolve('packages/bundle/web-app'), 'node_modules/@deepseek-ai/dsh-web-app', 'junction')"
+      - name: every test we added or changed
+        run: |
+          git remote add upstream https://github.com/deepseek-ai/deepseek-harness.git
+          git fetch -q --no-tags --filter=blob:none upstream master
+          node node_modules/vitest/vitest.mjs run $(git diff --name-only --diff-filter=d "$(git merge-base HEAD upstream/master)" -- '*.spec.ts' '*.spec.tsx')
