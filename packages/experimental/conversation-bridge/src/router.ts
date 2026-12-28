@@ -62,6 +62,8 @@ export interface SentFiles {
   readonly items?: readonly Attachment[];
   /** The laptop's folder they come from, when the laptop agent handed them over. */
   readonly remote?: string;
+  /** Folders of the desktop agent's own work that its message names, such as a program it has just built. */
+  readonly projects?: readonly string[];
 }
 
 /** One file of a message, as the chat app shows it. */

@@ -1,18 +1,14 @@
-# Stops the laptop agent's harness. Other DSH windows on the laptop are left alone.
+# Stops the laptop's DSH, and with it the laptop's end of the shared chat.
+#
+# In a process of its own, because DSH itself runs this after half an hour without work, and ends in the middle of it.
 $ErrorActionPreference = 'Stop'
 $port = 4101
-$owner = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
-$process = if ($owner) {
-    Get-CimInstance Win32_Process -Filter "ProcessId=$($owner.OwningProcess)" | Where-Object { $_.CommandLine -match '--profile\s+bridge-laptop' }
-}
-# DSH removes its temporary folders only when it may end by itself.
-if ($process) {
-    Start-Process 'C:\Program Files\nodejs\node.exe' -ArgumentList '__LAPTOP_HOME__\bin\stop-node.mjs', $process.ProcessId, 8 -Wait -WindowStyle Hidden
-}
-foreach ($name in 'HarnessBridgeLaptop', 'HarnessBridgeLaptopHeadless') { Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue }
-if ($process) { Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue }
-for ($i = 0; $i -lt 20; $i++) {
-    if (-not (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)) { 'stopped'; exit 0 }
+$made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+    CommandLine = 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File __LAPTOP_HOME__\llm-control\phone-services.ps1 stop dsh' }
+if ($made.ReturnValue) { [Console]::Error.WriteLine("the stop could not be started (error $($made.ReturnValue))"); exit 1 }
+for ($i = 0; $i -lt 60; $i++) {
+    if (-not (Get-Process -Id $made.ProcessId -ErrorAction SilentlyContinue) -and
+        -not (Get-NetTCPConnection -LocalPort $port, 3092 -State Listen -ErrorAction SilentlyContinue)) { 'stopped'; exit 0 }
     Start-Sleep -Milliseconds 500
 }
 [Console]::Error.WriteLine("port $port is still in use")

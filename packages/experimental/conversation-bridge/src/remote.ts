@@ -75,12 +75,32 @@ export interface WireTurn {
   readonly turn: TurnRecord;
 }
 
+/** A permission request of the laptop agent, for the person in the chat. */
+export interface WireApproval {
+  readonly conversation_id: string;
+  readonly id: string;
+  readonly tool: string;
+  readonly reason: string;
+  readonly command: string;
+  readonly asked_at: string;
+}
+
+/** The well-formed ones, at a length that still fits a chat. */
+export function approvalsFrom(value: unknown): WireApproval[] {
+  if (!Array.isArray(value)) return [];
+  const text = (item: Record<string, unknown>, key: string, limit: number): string => typeof item[key] === 'string' ? item[key].slice(0, limit) : '';
+  return value.slice(0, 50).flatMap((item: unknown) => isRecord(item) && typeof item.conversation_id === 'string' && typeof item.id === 'string' && /^[\w-]{1,100}$/.test(item.id)
+    ? [{ conversation_id: item.conversation_id, id: item.id, tool: text(item, 'tool', 200), reason: text(item, 'reason', 2_000), command: text(item, 'command', 20_000), asked_at: text(item, 'asked_at', 40) }] : []);
+}
+
 export interface SyncResponse {
   readonly protocol: number;
   readonly model: ModelStatus;
   readonly messages: readonly WireMessage[];
   /** Every open turn, plus finished turns the desktop has not acknowledged. */
   readonly turns: readonly WireTurn[];
+  /** What the laptop agent waits for the person to allow. */
+  readonly approvals?: readonly WireApproval[];
 }
 
 export function toWire(message: BridgeMessage): WireMessage {
@@ -174,13 +194,17 @@ export class PeerClient {
     await this.request('POST', '/v1/context', { conversation_id: conversationId, messages: messages.map(toWire) }, 15_000);
   }
 
+  async answerApproval(conversationId: string, id: string, allow: boolean): Promise<void> {
+    await this.request('POST', '/v1/approvals', { conversation_id: conversationId, id, allow }, 15_000);
+  }
+
   async interrupt(conversationId: string): Promise<void> {
     await this.request('POST', '/v1/interrupt', { conversation_id: conversationId }, 15_000);
   }
 
-  /** Copy one file into the chat's folder on the laptop, replacing an earlier copy. */
-  async upload(conversationId: string, file: FileEntry): Promise<void> {
-    const query = new URLSearchParams({ conversation: conversationId, name: file.name });
+  /** Copy one file into the chat's folder on the laptop, replacing an earlier copy. `instead` names a folder there that goes first. */
+  async upload(conversationId: string, file: FileEntry, instead?: string): Promise<void> {
+    const query = new URLSearchParams({ conversation: conversationId, name: file.name, ...(instead === undefined ? {} : { instead }) });
     await this.send('PUT', `/v1/files?${query.toString()}`, await fileBlob(file.path), 'application/octet-stream', 300_000);
   }
 

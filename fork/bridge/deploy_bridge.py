@@ -30,7 +30,7 @@ SSH_DIR = Path(r"C:\Windows\System32\OpenSSH")
 OPTIONS = ["-i", str(HOME / ".ssh/__SSH_KEY__"), "-o", "BatchMode=yes", "-o", "ConnectTimeout=8"]
 LAPTOP = "__LAPTOP_USER__@__LAPTOP_ADDRESS__"
 LAPTOP_HOME = "__LAPTOP_HOME_SLASH__"
-LAPTOP_PROFILE = f"{LAPTOP_HOME}/.dsh-bridge/profiles/bridge-laptop"
+LAPTOP_PROFILE = f"{LAPTOP_HOME}/.dsh/profiles/web"
 MODULE = "node_modules/@deepseek-ai/dsh-conversation-bridge"
 
 
@@ -73,15 +73,14 @@ def deploy_laptop(files, tasks):
     files = [
         *((source, f"{place}/{name}") for place in (f"{LAPTOP_HOME}/bridge-install", f"{LAPTOP_PROFILE}/{MODULE}")
           for name, source in files.items()),
-        (CHANNEL / "laptop/cordis.patch.yml", f"{LAPTOP_PROFILE}/cordis.patch.yml"),
-        (CHANNEL / "laptop/harness.cordis.patch.yml", f"{LAPTOP_HOME}/.dsh-bridge/cordis.patch.yml"),
+        (CHANNEL / "laptop/chat-agent.patch.yml", f"{LAPTOP_HOME}/.dsh/chat-agent.patch.yml"),
         *((CHANNEL / f"laptop/{name}", f"{LAPTOP_HOME}/bin/{name}") for name in (
             "full-speed.ps1", "stay-awake.ps1", "stop-node.mjs", "bridge-up.ps1", "bridge-down.ps1", "install-laptop-tasks.ps1")),
         (HOME / "PycharmProjects/laptop-AGENTS.md", f"{LAPTOP_HOME}/.dsh/AGENTS.md"),
-        (HOME / "PycharmProjects/laptop-AGENTS.md", f"{LAPTOP_HOME}/.dsh-bridge/AGENTS.md"),
         *((CHANNEL / name, f"{LAPTOP_HOME}/.dsh/{name}") for name in ("HARNESS-BRIDGE.md", "AGENT-CHANNEL.md")),
         (HOME / "PycharmProjects/GROUP-CHAT-DESIGN.md", f"{LAPTOP_HOME}/.dsh/GROUP-CHAT-DESIGN.md"),
     ]
+    laptop_ps(f"New-Item -ItemType Directory -Force '{LAPTOP_HOME}/bridge-install/lib', '{LAPTOP_PROFILE}/{MODULE}/lib' | Out-Null")
     files = [(source, target) for source, target in files if Path(source).suffix != ".md" or Path(source).exists()]      # notes for the agents are optional
     for source, target in files:
         subprocess.run([str(SSH_DIR / "scp.exe"), "-q", *OPTIONS, str(source), f"{LAPTOP}:{target}.new"],

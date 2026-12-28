@@ -1,7 +1,7 @@
 /** Hands files between the two devices over the bridge's own connection. */
 
-import { createReadStream, createWriteStream, openAsBlob } from 'node:fs';
-import { copyFile, mkdir, open, readdir, realpath, rename, rm, rmdir, stat } from 'node:fs/promises';
+import { createReadStream, createWriteStream, existsSync, openAsBlob } from 'node:fs';
+import { mkdir, open, readdir, realpath, rename, rm, rmdir, stat } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
 import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
 import { Transform } from 'node:stream';
@@ -15,7 +15,7 @@ export const MAX_TRANSFER_BYTES = 200 * 1024 * 1024;
 export const MAX_HANDOVER_FILES = 20;
 export const MAX_HANDOVER_BYTES = 25 * 1024 * 1024;
 /** Never copied just because an answer names them. */
-const PRIVATE = /^(\.env.*|id_[a-z0-9]+|\.npmrc|\.netrc|credentials.*|.*\.(pem|key|pfx|p12|kdbx|token))$/i;
+export const PRIVATE = /^(\.env.*|id_[a-z0-9]+|\.npmrc|\.netrc|credentials.*|.*\.(pem|key|pfx|p12|kdbx|token))$/i;
 /** Rebuildable folders that would swamp a transfer. */
 const SKIPPED = new Set(['.git', 'node_modules', '__pycache__', '.venv', 'venv', '.pytest_cache']);
 
@@ -46,7 +46,7 @@ export async function listFiles(path: string, limited = true): Promise<FileEntry
       const child = join(folder, item.name);
       // Links could lead anywhere, so only real files and folders travel.
       if (item.isDirectory()) {
-        if (!SKIPPED.has(item.name)) await walk(child, `${name}/${item.name}`);
+        if (!SKIPPED.has(item.name) && !item.name.startsWith('pytest-cache-files-')) await walk(child, `${name}/${item.name}`);
       } else if (item.isFile()) add(child, `${name}/${item.name}`, (await stat(child)).size);
     }
   };
@@ -124,7 +124,8 @@ export async function keepCopies(sources: readonly string[], folder: string): Pr
     for (const { path, name } of files) {
       const copy = inside(folder, name);
       await mkdir(dirname(copy), { recursive: true });
-      await copyFile(path, copy);
+      // Not copyFile: Windows locks the source meanwhile, and the agent may be writing to it right now.
+      await pipeline(createReadStream(path), createWriteStream(copy));
       items.push(await describeFile(copy, name));
     }
     return { sources: [...new Set(files.map(file => join(folder, file.name.split('/')[0]!)))], items };
@@ -169,6 +170,24 @@ export function safeName(name: string): string {
   const { name: stem, ext } = parse((name.split(/[\\/]/).at(-1) ?? '').replaceAll(/[<>:"|?*\0-\x1f]/g, '_').replace(/[. ]+$/, '').trimStart());
   const short = `${stem.slice(0, 100).trimEnd()}${ext.slice(0, 20)}`;
   return short === '' ? 'file' : /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(stem) ? `_${short}` : short;
+}
+
+export const isBelow = (path: string, folder: string): boolean => path.toLowerCase().startsWith(`${folder.toLowerCase()}${sep}`);
+
+/** The git repositories at or below a folder that these files belong to. */
+export function repositoriesOf(files: Iterable<string>, top: string): string[] {
+  const looked = new Set<string>();
+  const found: string[] = [];
+  for (const file of files) {
+    for (let folder = dirname(file); folder.toLowerCase() === top.toLowerCase() || isBelow(folder, top); folder = dirname(folder)) {
+      if (looked.has(folder.toLowerCase())) break;
+      looked.add(folder.toLowerCase());
+      if (!existsSync(join(folder, '.git'))) continue;
+      found.push(folder);
+      break;
+    }
+  }
+  return found;
 }
 
 /** Resolve a transferred name inside a folder, refusing anything that would leave it. */

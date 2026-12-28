@@ -10,7 +10,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
@@ -26,22 +26,22 @@ import type { AskUserQuestionAnswer, AskUserQuestionItem } from '@deepseek-ai/ds
 import { validateConfig, type Config, type ConversationConfig, type IdleConfig } from './config.ts';
 import { RequestError } from './errors.ts';
 import {
-  describeFile, inside, inspectFile, keepCopies, listFiles, namedIn, pathsIn, removeFolder, requireWritable, safeName, storeFile, type FileEntry, type WritePolicy,
+  describeFile, inside, inspectFile, isBelow, keepCopies, listFiles, namedIn, pathsIn, PRIVATE, removeFolder, repositoriesOf, requireWritable, safeName, storeFile, type FileEntry, type WritePolicy,
 } from './files.ts';
 import { filesHere, SessionBinding, type SettledTurn } from './harness.ts';
 import { PeerLink, type LinkStatus } from './link.ts';
 import { DesktopModelGate, runScript, ScriptModelGate, type ModelGate, type ModelStatus } from './model.ts';
 import { answerFrom, questionMessage } from './questions.ts';
 import {
-  handoverFrom, PeerClient, PeerRejectedError, PROTOCOL, toWire,
-  type Handover, type SyncRequest, type SyncResponse, type TurnDelivery, type WireMessage,
+  approvalsFrom, handoverFrom, PeerClient, PeerRejectedError, PROTOCOL, toWire,
+  type Handover, type SyncRequest, type SyncResponse, type TurnDelivery, type WireApproval, type WireMessage,
 } from './remote.ts';
 import {
   ConversationRouter, isOpen, otherDevice, parseAudience, DEVICES, PREPARING_MODEL,
   type Attachment, type BridgeMessage, type CommandDetails, type CommandResult, type CommandTier, type Device, type MessageKind, type SentFiles,
   type TurnRecord,
 } from './router.ts';
-import { isRecord, JsonRouterStore, readJson, writeJson } from './store.ts';
+import { isRecord, JsonFile, JsonRouterStore, moveFile, readJson } from './store.ts';
 
 interface Managed {
   readonly config: ConversationConfig;
@@ -57,6 +57,8 @@ interface Managed {
   notice?: string;
   /** Files of the desktop agent's latest answer are still being copied. */
   attaching?: Promise<void>;
+  /** What the laptop already has of the desktop agent's projects, by folder. */
+  readonly sentProjects: Map<string, string>;
   /** Who the latest bridge turn answers, for follow-up turns the harness starts itself. */
   lastOrigin: Pick<TurnRecord, 'origin' | 'notify'>;
 }
@@ -103,6 +105,8 @@ type QuestionRequestEvent = Parameters<Events['user-questions/request']>[0];
 /** A harness permission request that is holding up an agent. */
 export interface PendingApproval {
   readonly id: string;
+  /** Whose agent asks. */
+  readonly device: Device;
   readonly tool: string;
   readonly reason: string;
   /** Exactly what would run, so the person can judge it. */
@@ -178,6 +182,7 @@ const MAX_MEDIA_CHARS = 16 * 1024 * 1024;
 
 /** Files the desktop's answers name go along with the next message to the laptop, up to this size together. */
 const MAX_ALONG_BYTES = 10 * 1024 * 1024;
+const MAX_PROJECT_FILES = 300;
 
 /**
  * Pictures that were meant for the other agent go along while there is room for them, the newest first, because the
@@ -243,12 +248,17 @@ export class BridgeManager {
   /** Recordings that are being listened to. Their turns wait for the words. */
   private readonly hearing = new Map<string, Promise<void>>();
   private readonly questions = new Map<string, { items: readonly AskUserQuestionItem[]; answer: (answer: AskUserQuestionAnswer) => void }>();
-  private readonly approvals = new Map<string, PendingApproval & { conversationId: string; answer: (outcome: ApprovalOutcome) => void }>();
+  private readonly approvals = new Map<string, Omit<PendingApproval, 'device'> & { conversationId: string; answer: (outcome: ApprovalOutcome) => void }>();
+  /** What the laptop agent asked for at the last exchange. */
+  private peerApprovals: readonly WireApproval[] = [];
   private disposed = false;
-  /** The list of chats on disk is out of date. A chat missing there loses its files at the next start. */
-  private registryOwed = false;
+  /** The list of chats, and the deleted ones that the laptop does not know of yet. */
+  private readonly registry: JsonFile<readonly ConversationConfig[]>;
+  private readonly tombstones: JsonFile<readonly string[]>;
 
   constructor(private readonly ctx: Context, private readonly config: Config) {
+    this.registry = new JsonFile(join(config.dataDir, 'conversations.json'));
+    this.tombstones = new JsonFile(join(config.dataDir, 'deleted.json'));
     validateConfig(config);
     if (config.modelControl !== undefined) this.gate = new ScriptModelGate(config.modelControl, () => ctx.get('shell'), join(config.dataDir, 'model-loaded-here'));
     else if (config.desktopModel !== undefined) this.gate = new DesktopModelGate(config.desktopModel);
@@ -277,16 +287,20 @@ export class BridgeManager {
 
   async init(): Promise<void> {
     await mkdir(this.config.dataDir, { recursive: true });
-    const tombstones = await readJson(join(this.config.dataDir, 'deleted.json'));
-    if (Array.isArray(tombstones)) for (const id of tombstones) if (typeof id === 'string') this.deleted.add(id);
-    for (const conversation of [...await this.readRegistry(), ...this.config.conversations]) {
+    const deleted = await readJson(this.tombstones.filePath);
+    if (Array.isArray(deleted)) for (const id of deleted) if (typeof id === 'string') this.deleted.add(id);
+    const listed = await this.readRegistry();
+    for (const conversation of [...listed ?? [], ...this.config.conversations]) {
       if (this.conversations.has(conversation.id) || this.deleted.has(conversation.id)) continue;
       await this.addConversation(conversation);
     }
     await this.purgeDeleted();
-    await this.removeOrphans();
+    // Without the list nobody knows which chats are gone.
+    if (listed !== undefined) await this.removeOrphans();
     this.disposers.push(
       this.ctx.on('session/event', (session, event) => {
+        // The person may be using this harness too, for something else.
+        this.usedAt = Date.now();
         const managed = this.bySession(session.id);
         if (managed === undefined) return;
         if (event.type === 'user/message' && event.data.source.kind === 'user') this.resetAttendance(managed);
@@ -326,6 +340,7 @@ export class BridgeManager {
       // Whatever still finishes late must not overwrite what the next instance has saved.
       await managed.store.close();
     }));
+    await Promise.allSettled([this.registry.close(), this.tombstones.close()]);
   }
 
   // ---- conversations ----
@@ -342,7 +357,7 @@ export class BridgeManager {
       createdAt: new Date().toISOString(),
     };
     await this.addConversation(config);
-    await this.writeRegistry();
+    await this.saveRegistry();
     this.touch();
     return config;
   }
@@ -365,7 +380,7 @@ export class BridgeManager {
       createdAt: new Date().toISOString(),
     };
     await this.addConversation(config);
-    await this.writeRegistry();
+    await this.saveRegistry();
     this.touch();
     return config.id;
   }
@@ -380,15 +395,15 @@ export class BridgeManager {
     await this.interrupt(id).catch(() => undefined);
     this.conversations.delete(id);
     this.deleted.add(id);
-    await this.writeDeleted();
-    await this.writeRegistry();
-    await managed.store.close();
-    const archive = join(this.config.dataDir, 'deleted');
-    await mkdir(archive, { recursive: true });
-    await rename(managed.store.filePath, join(archive, `${id}.json`)).catch((error: unknown) => {
-      if (!isRecord(error) || error.code !== 'ENOENT') throw error;
-    });
-    await removeFolder(this.filesFolder(id));
+    // For the person the chat is gone from here on. What cannot be cleared away now, for example because another
+    // program has a file open, is cleared away at the next start.
+    const clear = async (what: string, step: () => Promise<unknown>): Promise<void> => {
+      await step().catch((error: unknown) => { this.ctx.logger.warn(`a chat was deleted, but not ${what} yet: ${errorText(error)}`); });
+    };
+    await clear('on the laptop', () => this.saveDeleted());
+    await clear('from the list', () => this.saveRegistry());
+    await clear('its history', async () => { await managed.store.close(); await this.putAway(managed.store.filePath); });
+    await clear('its files', () => removeFolder(this.filesFolder(id)));
     if (managed.config.appCreated === true) {
       const workspaces = (this.ctx as { get(name: string): unknown }).get('workspaceRegistry') as {
         archiveSession(id: SessionId, options?: { stopActivity?: boolean }): Promise<void>;
@@ -406,7 +421,7 @@ export class BridgeManager {
     if (managed === undefined) return;
     this.cancelLocal(managed);
     this.conversations.delete(id);
-    await this.writeRegistry();
+    await this.saveRegistry();
     await managed.binding.dispose();
     await managed.store.close();
     await rm(managed.store.filePath, { force: true });
@@ -437,6 +452,8 @@ export class BridgeManager {
         // The desktop agent may also be working on something the person typed in the harness.
         working: DEVICES.filter(device => router.openTurns(device).length > 0 || (device === this.config.device && binding.running)),
         needs_you: this.pendingApprovals(config.id).length > 0 || this.questions.has(config.id),
+        // A chat of a test or script, see CreateConversationInput.
+        quiet: !config.sessionId.startsWith('session-'),
       };
     }).sort((left, right) => String(right.updated_at ?? '9').localeCompare(String(left.updated_at ?? '9')));
   }
@@ -575,14 +592,24 @@ export class BridgeManager {
   // ---- permission requests ----
 
   pendingApprovals(id: string): PendingApproval[] {
-    return [...this.approvals.values()].filter(item => item.conversationId === id)
-      .map(({ id: requestId, tool, reason, command, askedAt }) => ({ id: requestId, tool, reason, command, askedAt }));
+    const own = [...this.approvals.values()].filter(item => item.conversationId === id)
+      .map(({ id: requestId, tool, reason, command, askedAt }) => ({ id: requestId, device: this.config.device, tool, reason, command, askedAt }));
+    // Nobody could pass on an answer while the laptop is away.
+    const peer = this.link?.online === true ? this.peerApprovals.filter(item => item.conversation_id === id) : [];
+    return [...own, ...peer.map(({ id: requestId, tool, reason, command, asked_at: askedAt }) => ({ id: requestId, device: 'laptop' as const, tool, reason, command, askedAt }))];
   }
 
-  answerApproval(id: string, requestId: string, allow: boolean): void {
+  async answerApproval(id: string, requestId: string, allow: boolean): Promise<void> {
     const pending = this.approvals.get(requestId);
-    if (pending?.conversationId !== id) throw new RequestError(404, 'this request was already answered');
-    pending.answer(allow ? 'allowed-once' : 'rejected');
+    if (pending?.conversationId === id) {
+      pending.answer(allow ? 'allowed-once' : 'rejected');
+      return;
+    }
+    if (this.client === undefined || !this.peerApprovals.some(item => item.id === requestId && item.conversation_id === id)) throw new RequestError(404, 'this request was already answered');
+    await this.client.answerApproval(id, requestId, allow);
+    this.peerApprovals = this.peerApprovals.filter(item => item.id !== requestId);
+    this.touch();
+    void this.link?.kick();
   }
 
   /**
@@ -602,7 +629,7 @@ export class BridgeManager {
       return await new Promise<ApprovalOutcome>((resolve, reject) => {
         const reminder = reminderOf(request);
         this.approvals.set(id, {
-          id, conversationId: managed.config.id, tool: request.toolName, reason: reminder === undefined ? request.reason ?? '' : `Cancel the reminder “${reminder}”?`,
+          id, conversationId: managed.config.id, tool: request.toolName, reason: reminder === undefined ? reasonOf(request) : `Cancel the reminder “${reminder}”?`,
           command: reminder === undefined ? describeCall(request) : '', askedAt: new Date().toISOString(), answer: resolve,
         });
         this.touch();
@@ -845,14 +872,60 @@ export class BridgeManager {
         return own ? [{ path, name: basename(path), size: info.size }] : [];
       }))).flat();
       const files = namedIn(text, found).filter((file, index, all) => all.findIndex(other => other.name.toLowerCase() === file.name.toLowerCase()) === index);
-      if (files.length === 0) return;
+      const projects = await this.ownProjects(binding, cwd, named);
+      if (files.length === 0 && projects.length === 0) return;
       const kept = join(this.filesFolder(managed.config.id), 'from-desktop', message.id);
-      const { items } = await keepCopies(files.map(file => file.path), kept);
-      managed.router.attach(message.id, { sources: [], names: items.map(item => item.name), items, kept });
+      const { items } = files.length === 0 ? { items: [] } : await keepCopies(files.map(file => file.path), kept);
+      managed.router.attach(message.id, {
+        sources: [], names: items.map(item => item.name), ...(items.length === 0 ? {} : { items, kept }), ...(projects.length === 0 ? {} : { projects }),
+      });
       this.touch();
     } catch (error: unknown) {
       this.ctx.logger.warn(`could not attach a file to the chat: ${errorText(error)}`);
     }
+  }
+
+  /**
+   * The folders that hold work of the desktop agent: of those that its answer
+   * names, the ones with files it wrote or that changed during this turn, and
+   * the repositories that it wrote in, whatever the answer calls them.
+   */
+  private async ownProjects(binding: SessionBinding, cwd: string, paths: readonly string[]): Promise<string[]> {
+    const own = await Promise.all([...new Set(paths)].map(async folder => {
+      if ((await stat(folder).catch(() => undefined))?.isDirectory() !== true) return [];
+      if ([...binding.ownFiles].some(file => isBelow(file, folder))) return [folder];
+      const times = await Promise.all((await listFiles(folder).catch(() => [])).map(async ({ path }) => (await stat(path)).mtimeMs));
+      return times.some(time => time >= binding.turnStartedAt - 1_000) ? [folder] : [];
+    }));
+    return [...new Set([...own.flat(), ...repositoriesOf(binding.ownFiles, resolve(cwd))])];
+  }
+
+  /**
+   * What the desktop agent has built in this chat, as it is now, so that "try
+   * it on the laptop" needs no messenger. Only what changed since last time,
+   * and only what is small enough to come along unasked.
+   */
+  private async sendProjects(client: PeerClient, { config, router, sentProjects }: Managed): Promise<string[]> {
+    const sent: string[] = [];
+    let left = MAX_ALONG_BYTES;
+    const folders = [...new Set(router.history().flatMap(({ files }) => files?.projects ?? []).reverse())];
+    const projects = (await Promise.all(folders.map(async folder => {
+      const files = (await listFiles(folder).catch(() => [])).filter(({ path }) => !PRIVATE.test(basename(path)));
+      return { folder, files, size: files.reduce((sum, file) => sum + file.size, 0) };
+    }))).filter(({ files, size }) => files.length > 0 && files.length <= MAX_PROJECT_FILES && size <= MAX_ALONG_BYTES);
+    for (const { folder, files, size } of projects) {
+      // One inside another comes along with that one.
+      if (size > left || projects.some(other => isBelow(folder, other.folder))) continue;
+      const state = JSON.stringify(await Promise.all(files.map(async file => [file.name, file.size, (await stat(file.path)).mtimeMs])));
+      if (sentProjects.get(folder) === state) continue;
+      left -= size;
+      const names = files.map(({ name }) => `from-desktop/${name}`);
+      // The old copy goes first, or files that no longer exist would stay in it.
+      for (const [index, file] of files.entries()) await client.upload(config.id, { ...file, name: names[index]! }, index === 0 ? `from-desktop/${basename(folder)}` : undefined);
+      sentProjects.set(folder, state);
+      sent.push(...names);
+    }
+    return sent;
   }
 
   /** One file of a message, for the person to open. */
@@ -993,9 +1066,12 @@ export class BridgeManager {
   }
 
   /** Store one uploaded file in its chat's folder. */
-  async receiveFile(conversationId: string, name: string, body: IncomingMessage): Promise<void> {
+  async receiveFile(conversationId: string, name: string, body: IncomingMessage, instead?: string): Promise<void> {
     if (!/^[A-Za-z0-9._-]+$/.test(conversationId)) throw new RequestError(400, 'conversation is required');
-    await storeFile(body, inside(this.filesFolder(conversationId), name));
+    const folder = this.filesFolder(conversationId);
+    // Something may still run in the old copy. Then its files are replaced one by one.
+    if (instead !== undefined) await rm(inside(folder, instead), { recursive: true, force: true }).catch(() => undefined);
+    await storeFile(body, inside(folder, name));
   }
 
   /** A picture or recording as a file too: this device's model may not see or hear, but its tools can read files. */
@@ -1032,7 +1108,8 @@ export class BridgeManager {
         messages.push({ ...toWire(message), ...(files === undefined ? {} : { files }) });
       }
     }
-    return { protocol: PROTOCOL, model: await this.gate?.status() ?? { state: 'ready' }, messages, turns };
+    const approvals = [...this.approvals.values()].map(({ id, conversationId, tool, reason, command, askedAt }) => ({ conversation_id: conversationId, id, tool, reason, command, asked_at: askedAt }));
+    return { protocol: PROTOCOL, model: await this.gate?.status() ?? { state: 'ready' }, messages, turns, approvals };
   }
 
   prepareModel(): void {
@@ -1289,21 +1366,24 @@ export class BridgeManager {
       // Normally nothing is owed; this catches up after a write that Windows refused.
       managed.store.flush().catch((error: unknown) => { this.ctx.logger.warn(`a chat is not saved yet: ${errorText(error)}`); });
     }
-    if (this.registryOwed) this.writeRegistry().catch((error: unknown) => { this.ctx.logger.warn(`the list of chats is not saved yet: ${errorText(error)}`); });
+    for (const file of [this.registry, this.tombstones]) {
+      file.flush().catch((error: unknown) => { this.ctx.logger.warn(`the list of chats is not saved yet: ${errorText(error)}`); });
+    }
     if (this.config.device === 'desktop') this.sweep();
     if (this.config.idle !== undefined && !this.retiring) void this.retireWhenIdle(this.config.idle);
   }
 
-  /** Whether an agent here has something left to do, such as a reminder that waits in the background. */
+  /** Whether an agent here has something left to do, such as a reminder that waits in the background. The person's own chats count as well. */
   private hasWork(): boolean {
     const jobs = this.ctx.get('jobs');
-    return [...this.conversations.values()].some(({ config, router }) => router.openTurns(this.config.device).length > 0
-      || jobs?.list(brandString<SessionId>(config.sessionId)).some(job => job.finishedAt === undefined) === true);
+    const busy = (id: SessionId): boolean => jobs?.list(id).some(job => job.finishedAt === undefined) === true;
+    return this.ctx.agents.list().some(agent => agent.status === 'running' || busy(agent.id))
+      || [...this.conversations.values()].some(({ config, router }) => router.openTurns(this.config.device).length > 0 || busy(brandString<SessionId>(config.sessionId)));
   }
 
   /** Make this an ordinary computer again after a quiet while. The desktop starts the agent when it is needed. */
-  private async retireWhenIdle({ minutes, stopScript, keepModelWhile = [] }: IdleConfig): Promise<void> {
-    if (this.hasWork()) this.usedAt = Date.now();
+  private async retireWhenIdle({ minutes, stopScript, keepModelWhile = [], onlyWhile }: IdleConfig): Promise<void> {
+    if (this.hasWork() || (onlyWhile !== undefined && !existsSync(onlyWhile))) this.usedAt = Date.now();
     if (Date.now() - this.usedAt < minutes * 60_000) return;
     this.retiring = true;
     try {
@@ -1336,6 +1416,11 @@ export class BridgeManager {
     this.ackTurns = [];
     if (JSON.stringify(this.peerModel) !== JSON.stringify(response.model)) {
       this.peerModel = response.model;
+      this.touch();
+    }
+    const asked = approvalsFrom(response.approvals).filter(item => this.conversations.has(item.conversation_id));
+    if (JSON.stringify(asked) !== JSON.stringify(this.peerApprovals)) {
+      this.peerApprovals = asked;
       this.touch();
     }
     // Answers first: a finished turn refers to its answer.
@@ -1403,8 +1488,9 @@ export class BridgeManager {
         // A laptop that refuses will refuse again; one that dropped off is asked again later.
         if (!(error instanceof PeerRejectedError)) throw error;
       }
-      await this.writeDeleted(id);
       this.deleted.delete(id);
+      // A refused write is still owed, and no reason to stop the exchange.
+      await this.saveDeleted().catch((error: unknown) => { this.ctx.logger.warn(`the list of deleted chats is not saved yet: ${errorText(error)}`); });
     }
   }
 
@@ -1548,6 +1634,8 @@ export class BridgeManager {
       const sent = pending.map(item => item.id);
       try {
         if (message.files !== undefined) names = await this.uploadFiles(client, config.id, message.files.sources);
+        // For its own tasks the desktop agent chooses the files, and a correction must not pull them from under running work.
+        if (turn.origin === 'human' && turn.mode !== 'steer') names = [...names ?? [], ...await this.sendProjects(client, managed)];
         const along = await this.sendAlong(client, config.id, context);
         if (cut) await client.upload(config.id, await this.writeTranscript(managed));
         // Stopped, or its chat deleted, while the files were copied.
@@ -1556,7 +1644,7 @@ export class BridgeManager {
           conversation: { id: config.id, title: config.title, sessionId: config.peerSessionId ?? `${config.id}-laptop` },
           message: toWire(message), context: limitMedia(context, MAX_MEDIA_CHARS - (message.dataBase64?.length ?? 0)).map(toWire),
           mode: turn.mode, origin: turn.origin, context_files: along,
-          ...(names === undefined ? {} : { files: names }),
+          ...(names === undefined || names.length === 0 ? {} : { files: names }),
         });
       } catch (error: unknown) {
         // A missing local file or a refusal will not get better by trying again; a lost connection may.
@@ -1747,11 +1835,13 @@ export class BridgeManager {
         agentOptions: { provider: config.provider, model: config.model, ...(config.maxTokens === undefined ? {} : { maxTokens: config.maxTokens }) },
       }),
       ...(presets === undefined ? {} : { presets }),
+      ...(this.config.preset === undefined ? {} : { preset: this.config.preset }),
       attachments: this.ctx.attachments,
       onCreated: agent => { void this.fileSession(agent, config); },
       onStarted: ids => {
         for (const id of ids) router.updateTurn(id, device, { state: 'working', detail: '' });
         this.touch();
+        void this.unarchive(config);
       },
       onProgress: (ids, progress) => {
         for (const id of ids) router.updateTurn(id, device, { progress });
@@ -1763,7 +1853,7 @@ export class BridgeManager {
       isStale: id => router.message(id) !== undefined && !isOpen(router.turn(id, device)?.state ?? 'cancelled'),
     });
     const managed: Managed = {
-      config, router, store, binding, chain: Promise.resolve(), unattendedTasks: 0, waiters: 0, lastOrigin: { origin: 'human', notify: false },
+      config, router, store, binding, sentProjects: new Map(), chain: Promise.resolve(), unattendedTasks: 0, waiters: 0, lastOrigin: { origin: 'human', notify: false },
     };
     // Whatever was running here died with the previous process. Report it instead of silently rerunning it.
     this.finishLocalTurn(managed, router.openTurns(device).map(turn => turn.messageId), {
@@ -1775,7 +1865,6 @@ export class BridgeManager {
 
   /** List a session the chat app created next to the person's own, so they can continue it in the harness. */
   private async fileSession(agent: Agent, config: ConversationConfig): Promise<void> {
-    if (this.config.device !== 'desktop') return;
     // Both services belong to the web app and are absent in other deployments.
     const services = this.ctx as { get(name: string): unknown };
     const workspaces = services.get('workspaceRegistry') as {
@@ -1790,12 +1879,25 @@ export class BridgeManager {
     }
   }
 
+  /** A chat's session that the person has archived in the harness returns to its list when it works again, as in any messenger. */
+  private async unarchive({ sessionId }: ConversationConfig): Promise<void> {
+    const workspaces = (this.ctx as { get(name: string): unknown }).get('workspaceRegistry') as {
+      readonly archivedSessionIds: readonly string[];
+      unarchiveSession(id: SessionId): Promise<void>;
+    } | undefined;
+    try {
+      if (workspaces?.archivedSessionIds.includes(sessionId) === true) await workspaces.unarchiveSession(brandString<SessionId>(sessionId));
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`could not bring back the chat's session: ${errorText(error)}`);
+    }
+  }
+
   private async ensurePeerConversation(peer: TurnDelivery['conversation']): Promise<Managed> {
     const known = this.conversations.get(peer.id);
     if (known !== undefined) return known;
     if (this.bySession(peer.sessionId) !== undefined) throw new RequestError(409, `session already assigned to a conversation: ${peer.sessionId}`);
     const managed = await this.addConversation({ id: peer.id, sessionId: peer.sessionId, title: peer.title || 'Shared chat', cwd: this.defaultCwd() });
-    await this.writeRegistry();
+    await this.saveRegistry();
     return managed;
   }
 
@@ -1861,31 +1963,54 @@ export class BridgeManager {
     for (const waiter of [...this.activityWaiters]) waiter();
   }
 
-  private async readRegistry(): Promise<ConversationConfig[]> {
-    const value = await readJson(join(this.config.dataDir, 'conversations.json'));
-    if (value === undefined) return [];
+  private async readRegistry(): Promise<ConversationConfig[] | undefined> {
+    const value = await readJson(this.registry.filePath);
+    if (value === undefined) return undefined;
     const entries = Array.isArray(value) ? value : [value];
     if (!entries.every(isConversationConfig)) throw new Error('invalid conversation registry');
     return entries;
   }
 
-  private async writeDeleted(settled?: string): Promise<void> {
-    await writeJson(join(this.config.dataDir, 'deleted.json'), [...this.deleted].filter(id => id !== settled));
+  private saveDeleted(): Promise<void> {
+    return this.tombstones.save([...this.deleted]);
   }
 
-  /** Empty the bin of chats deleted more than a week ago. */
-  /** Remove the files of chats that are gone, left when a copy was still running or a file was in use. */
+  private saveRegistry(): Promise<void> {
+    return this.registry.save([...this.conversations.values()].map(managed => managed.config));
+  }
+
+  /** Put a chat's history into the bin, where it stays for a week from now. */
+  private async putAway(path: string): Promise<void> {
+    const bin = join(this.config.dataDir, 'deleted');
+    const now = new Date();
+    try {
+      await utimes(path, now, now);
+    } catch (error: unknown) {
+      // A chat without messages has no history.
+      if (isRecord(error) && error.code === 'ENOENT') return;
+      throw error;
+    }
+    await mkdir(bin, { recursive: true });
+    await moveFile(path, join(bin, basename(path)));
+  }
+
+  /** Clear away what is left of chats that are gone: their deletion was cut off, a copy was still running, or a file was in use. */
   private async removeOrphans(): Promise<void> {
+    const warn = (error: unknown): void => { this.ctx.logger.warn(`could not clear away what is left of a deleted chat: ${errorText(error)}`); };
     const root = dirname(this.filesFolder('any'));
     const known = new Set([...this.conversations.keys()].map(id => basename(this.filesFolder(id))));
     for (const item of await readdir(root, { withFileTypes: true }).catch(() => [])) {
       // Only names this bridge gives: the first eight characters of a chat's id.
       if (!item.isDirectory() || !/^[0-9a-f]{8}$/.test(item.name) || known.has(item.name)) continue;
-      await rm(join(root, item.name), { recursive: true, force: true, maxRetries: 2, retryDelay: 100 })
-        .catch((error: unknown) => { this.ctx.logger.warn(`could not remove an old folder: ${errorText(error)}`); });
+      await rm(join(root, item.name), { recursive: true, force: true, maxRetries: 2, retryDelay: 100 }).catch(warn);
+    }
+    for (const name of await readdir(this.config.dataDir)) {
+      const id = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.json$/.exec(name)?.[1];
+      if (id !== undefined && !this.conversations.has(id)) await this.putAway(join(this.config.dataDir, name)).catch(warn);
     }
   }
 
+  /** Empty the bin of chats deleted more than a week ago. */
   private async purgeDeleted(): Promise<void> {
     const archive = join(this.config.dataDir, 'deleted');
     const files = await readdir(archive).catch(() => []);
@@ -1894,12 +2019,6 @@ export class BridgeManager {
       const { mtimeMs } = await stat(path);
       if (Date.now() - mtimeMs > DELETED_KEPT_MS) await rm(path, { force: true });
     }
-  }
-
-  private async writeRegistry(): Promise<void> {
-    this.registryOwed = true;
-    await writeJson(join(this.config.dataDir, 'conversations.json'), [...this.conversations.values()].map(managed => managed.config));
-    this.registryOwed = false;
   }
 }
 
@@ -1923,6 +2042,12 @@ function reminderOf(request: ApprovalRequestEvent): string | undefined {
     } catch { /* written for people, not as data */ }
   }
   return undefined;
+}
+
+/** Why the agent wants it, for a small screen. The command itself is shown below, always in full. */
+function reasonOf(request: ApprovalRequestEvent): string {
+  const reason = (request.reason ?? '').replace(describeCall(request), '').trim();
+  return /\bWhy: (.+)/s.exec(reason)?.[1]?.trim() ?? reason;
 }
 
 /** The command or arguments of the tool call a request is about. */

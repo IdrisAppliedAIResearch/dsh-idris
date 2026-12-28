@@ -16,19 +16,19 @@ Everything was done and measured on 27 and 28 December 2026, on Windows 11 and a
 
 ```text
  phone, browser ──Tailscale──▶ DESKTOP                                LAPTOP
-                               DSH :3081                              DSH with a profile of its own
+                               DSH :3081                              DSH, on the phone at :8445
                                └ chat plugin :4100 ───SSH tunnel────▶ └ the same plugin :4101
                                  └ chat app :8446/group/                └ model server :8081 or :8080
                                phone page :4098 ─────────SSH────────▶ phone-services.ps1: model, sleep,
-                                                                      the human's own DSH :8445 and OpenCode :8443
+                                                                      DSH and OpenCode :8443
 ```
 
 | Part | Started by | Ends |
 | --- | --- | --- |
 | Chat plugin and chat app | The desktop's DSH | With it |
-| The laptop's agent: task `HarnessBridgeLaptop`, or `HarnessBridgeLaptopHeadless` when nobody is signed in | The desktop, over SSH, when there is work (`bridge-up.ps1`) | After 30 minutes without work, or with `bridge-down.ps1` |
-| Its model: task `MuseStrata` or `Qwen4Strata` | The laptop's agent if none is loaded, or the phone page | With the agent, if the agent loaded it |
-| The human's own DSH and OpenCode on the laptop: tasks `PhoneDsh`, `PhoneOpenCode` | The phone page | The phone page |
+| The laptop's DSH, with its end of the chat: task `PhoneDsh`, or `PhoneDshDesktop` when somebody is signed in | The desktop, over SSH, when a chat needs it (`bridge-up.ps1`), or the human on the phone page | After 30 minutes without work if a chat has started it, or on the phone page |
+| Its model: task `MuseStrata` or `Qwen4Strata` | A chat if none is loaded, or the phone page | With DSH, if a chat loaded it |
+| OpenCode on the laptop: task `PhoneOpenCode` | The phone page | The phone page |
 
 None of these tasks has a trigger. After a restart it is an ordinary laptop that answers SSH.
 
@@ -48,7 +48,7 @@ Ask these together, before step 1. Each answer changed the work.
 | Question | The answer here |
 | --- | --- |
 | What may start by itself on the laptop? | Nothing. It is an ordinary laptop until somebody needs it. |
-| What may its agent do? | As published, everything. Then everybody who can write in the chat can act on the laptop, so the chat must stay in a private network. Step 6 says where to change this. |
+| What may its agent do? | As published, everything. Then everybody who can write in the chat can act on the laptop, so the chat must stay in a private network. Step 8 says where to change this. |
 | Full power while plugged in? | Yes. Battery settings were not touched. |
 | May it sleep, and who may wake it? | It sleeps as Windows wants. The chat and the phone page wake it. |
 | Which model, and how much thinking? | Thinking level, temperature and sampling belong to the human. They stay, even if a measurement says that less would be faster. |
@@ -112,7 +112,7 @@ powercfg /setactive SCHEME_CURRENT
 
 Waking: `Get-NetAdapterPowerManagement` must say that *WakeOnMagicPacket* is enabled for the network card, and `powercfg /devicequery wake_armed` must list the card. Its MAC address goes into `peer.wake` in `desktop-bridge.yml`.
 
-- **Check:** `python scripts/sleep_test.py`, once step 6 is done.
+- **Check:** `python scripts/sleep_test.py`, once steps 6 and 8 are done.
 - **Can go wrong:** a laptop that was shut down does not hear a wake packet over Wi-Fi. Use Sleep.
 
 Staying awake: Windows sends a laptop that was woken with nobody at it back to sleep after 120 seconds (hidden setting `UNATTENDSLEEP`), also in the middle of work, and ignores programs that ask it to stay on. `..\laptop\stay-awake.ps1`, which every launcher loads, sets it to 0 on mains power while something runs. A watcher of its own sets it back after the last one has ended, even if that was killed.
@@ -123,7 +123,7 @@ Staying awake: Windows sends a laptop that was woken with nobody at it back to s
 
 1. Put the server and the model on the laptop, and make a task that runs `powershell … -Command "& '<server>' <options>"`. The scripts read the model's settings from that line. Both tasks existed here.
 2. `python scripts/context.py find 163840 245760` finds the largest context that stays on the GPU. It was 218,112.
-3. Write it everywhere it is needed, always the same number: `laptop\install-laptop-tasks.ps1`, `laptop\harness.cordis.patch.yml`, and in `~\llm-control` `laptop\phone-dsh.patch.yml`, `laptop\phone-opencode.json` and `LAPTOP_CONTEXT` in `phone-metrics.py`. Look for profiles that the human starts by hand, too.
+3. Write it everywhere it is needed, always the same number: `laptop\install-laptop-tasks.ps1`, and in `~\llm-control` `laptop\phone-dsh.patch.yml`, `laptop\phone-opencode.json` and `LAPTOP_CONTEXT` in `phone-metrics.py`. Look for profiles that the human starts by hand, too.
 4. For pictures, get the model's image tower (an `mmproj` file) and try it: `python scripts/pictures.py --add "--mmproj <file>"`, with `--no-mmproj-offload` if the GPU has no room. Then enter it in `$added` in `install-laptop-tasks.ps1`, and `input: [text, image]` in the model lists.
 5. One script must switch models. It existed here: `bin\switch-local-model.ps1 muse | qwen4 | off`. It stops every model, waits until the GPU is free, starts the task, waits for `/health`, and ends with an error if any of that fails.
 
@@ -143,59 +143,17 @@ It installs PowerShell 7, ripgrep and other commands, a Python with packages and
 
 If the label is already there, ask the human, then run `..\laptop\agent-tools\withdraw-sandbox-label.ps1` on the laptop. It took 62 s here, saved the old permissions in `C:\agent-tools`, and `-Restore <file>` brings them back.
 
-### Step 6: its agent and the chat
-
-The first time only. This existed here, so it is described and not tested:
-
-- Node.js, and DSH in the desktop's version (`npm install -g @deepseek-ai/dsh@<version>`).
-- The folders `bin`, `chat-files`, `llm-control\logs`, `.dsh`, `bridge-install\lib` and `.dsh-bridge\profiles\bridge-laptop\node_modules\@deepseek-ai\dsh-conversation-bridge\lib` in the home folder.
-- A random token, the same in `peer.tokenFile` on the desktop and in `auth.tokenFile` on the laptop.
-- If its agent may do everything: the user's environment variable `DSH_PERMISSION_MODE` = `danger-full-access`.
-- `.dsh-bridge\profiles\bridge-laptop\package.json`:
-
-  ```json
-  {
-    "name": "dsh-profile-bridge-laptop",
-    "private": true,
-    "dependencies": { "@deepseek-ai/dsh-conversation-bridge": "file:C:/Users/<user>/bridge-install" },
-    "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } }
-  }
-  ```
-
-- The task. `install-laptop-tasks.ps1` later adds its settings, its twin for when nobody is signed in, full speed and staying awake. On the laptop:
+### Step 6: the phone page
 
 ```powershell
-$launcher = @'
-$env:DSH_HOME = 'C:\Users\<user>\.dsh-bridge'
-& 'C:\Program Files\nodejs\node.exe' 'C:\Users\<user>\AppData\Roaming\npm\node_modules\@deepseek-ai\dsh\lib\bin.js' --profile bridge-laptop --no-open
-'@
-$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($launcher))
-Register-ScheduledTask HarnessBridgeLaptop -Action (New-ScheduledTaskAction -Execute powershell.exe `
-    -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand $encoded")
+& "$HOME\llm-control\laptop\deploy-laptop.ps1"      # the laptop's half, and its three tasks
 ```
 
-Every time: test, check the types and build with the commands in [HARNESS-BRIDGE.md](../HARNESS-BRIDGE.md), then
+The tasks run with administrator rights, also while nobody is signed in: the agent there is meant to maintain the laptop. So whoever reaches the two pages can change everything on it.
 
-```powershell
-python ..\deploy_bridge.py both --tasks      # plugin, settings, scripts and tasks; restarts nothing
-```
+- **Check:** press every button. DSH took 15 to 20 s to start and 4 to 9 s to stop, OpenCode 9 to 14 and 4 to 10, the model 30 to 45 and 13.
 
-and restart DSH on the desktop. The laptop's agent starts with the first message.
-
-- **Check:** `http://127.0.0.1:4100/api/state` says that the laptop is `online`. Write `@laptop say hi` in the chat. Then `python scripts/idle_test.py`.
-- **Can go wrong:** a new DSH that starts too early finds its port still taken. Wait 4 seconds between stop and start.
-
-### Step 7: the phone page
-
-```powershell
-& "$HOME\llm-control\laptop\deploy-laptop.ps1"      # the laptop's half, and the tasks PhoneDsh and PhoneOpenCode
-```
-
-Both tasks run with administrator rights, also while nobody is signed in: the agent there is meant to maintain the laptop. So whoever reaches the two pages can change everything on it.
-
-- **Check:** press every button. DSH took 15 to 20 s to start and 4 to 9 s to stop, OpenCode 9 to 14 and 4 to 10, the chat agent 16 and 5, the model 30 to 45 and 13.
-
-### Step 8: the same DSH and OpenCode as on the desktop
+### Step 7: the same DSH and OpenCode as on the desktop
 
 ```powershell
 python "$HOME\llm-control\laptop\sync-laptop.py"          # what differs; changes nothing
@@ -207,10 +165,31 @@ python "$HOME\llm-control\laptop\sync-laptop.py" apply    # copies it, and start
 
 Both copied together were 75,515 files. The laptop's OpenCode became the same one as the desktop's, with all plugins and tools; its own commands and model stayed.
 
+### Step 8: the chat
+
+It runs inside the DSH from step 7, as on the desktop, so there is one harness and one page. The first time only:
+
+- The folders `bin` and `chat-files` in the home folder, and `__LAPTOP_DATA__\harness-data` for its history.
+- A random token, the same in `peer.tokenFile` on the desktop and in `auth.tokenFile` on the laptop.
+- If its agent may do everything: the user's environment variable `DSH_PERMISSION_MODE` = `danger-full-access`. The removal guard still asks, and its question appears in the chat.
+
+Every time: test, check the types and build with the commands in [HARNESS-BRIDGE.md](../HARNESS-BRIDGE.md), then
+
+```powershell
+python ..\deploy_bridge.py both --tasks      # plugin, settings, scripts and the models' tasks; restarts nothing
+```
+
+and restart DSH on the desktop. The laptop's DSH starts with the first message.
+
+What makes it the laptop's end is `..\laptop\chat-agent.patch.yml`: the plugin with `device: laptop`, its own preset with only the tools that a chat needs, and when it may stop. `phone-dsh.mjs` applies it if it is there.
+
+- **Check:** `http://127.0.0.1:4100/api/state` says that the laptop is `online`. Write `@laptop say hi` in the chat, and look at the chat in the laptop's DSH on the phone. Then `python scripts/idle_test.py`.
+- **Can go wrong:** a new DSH that starts too early finds its port still taken. Wait 4 seconds between stop and start. And a second harness only for the chat looks simpler at first, but nobody can see it at work, and everything has to be set up twice. This is how it was here in the beginning.
+
 ### Step 9: tell the agents
 
 - The laptop's `AGENTS.md`: only facts and rules, short, because its model reads it in every chat. Its source is on the desktop, and `deploy_bridge.py` copies it.
-- The desktop's `AGENTS.md`: the `laptop_*` commands, that the laptop is slow and gets one complete task instead of many small ones, and the command from step 8.
+- The desktop's `AGENTS.md`: the `laptop_*` commands, that the laptop is slow and gets one complete task instead of many small ones, and the command from step 7.
 - The rules that come with the `laptop_*` tools are in the plugin, `src/tools.ts`.
 
 Then test (next section), tidy up, and tell the human what changed and what is open.
@@ -252,6 +231,7 @@ node ..\scenarios\appshot.mjs chat.png "part of the title"  # the live chat on a
 | Shared work | `split-work` 1.0, `csv-together` 1.3, `faster` 1.9, `beginner` (one writes instructions, the other follows them word by word) 2.8, `train-together` 3.6, `strict-review` 4.9, `flaky` 7.2 |
 | Files both ways | `check-bill` 1.1, `csv-from-phone` 1.2, `invoice` 1.2, `screenshot` 1.5, `trip-costs` 1.8, `chart` 2.1 |
 | Everyday life | `secret-number` 1.2, `other-language` 1.4, `bedtime` 1.4, `few-words` 2.7, `fact-check` 2.7, and about twenty more |
+| A model plays the human | `play-shop` 2.4, `play-homework` 3.3, `play-skeptic` 3.3, `play-party` 4.2, `play-traveler` 10.3, `play-developer` 10.6, and two more. Every run is different. |
 | Endurance | `very-long` 10.0 fills a model's memory, `joins-late` 1.1 asks the device that was not there |
 | Trouble on purpose | `cold-desktop` 1.4 and `desktop-gone` 1.7 unload and restart the desktop; `other-model` 3.6 changes the laptop's model in the middle; `resume` 1.1 and `long-steer` 8.1 restart the laptop's agent in the middle; `long-outage` 3.1 also unloads the model and cuts the connection |
 
@@ -262,6 +242,8 @@ Most of what is in the pitfalls came from reading these conversations as the per
 - An agent with nothing to add reacts with 👍, which the app shows as a badge.
 - What the agents write to each other is folded in the app.
 - An agent that was not asked so far knows how much of a long chat it missed, and finds the rest in a file. Before, it denied that it was ever said.
+- A project that the desktop has built comes along to the laptop by itself. Before, the laptop wrote its own version, and the human had to carry the files.
+- A model plays the human (`play-…`). It asked what nobody had planned: "where did you get that from?" revealed prices made up to fill a gap.
 - A picture that an agent makes for the chat stays a temporary file. The chat keeps its own copy, and nothing lies around.
 
 After each run, read `chat.txt` and `chat.png` (what the human saw), `transcript.jsonl` (what the agents did) and `left-behind.json`. Four questions: Did every message get its answer? Did somebody do the same work twice? Which step cost the most time? What was left behind?
@@ -310,7 +292,7 @@ All of these happened.
 | A finished command waits for approval again | A second tap on Approve reset it | Ignore the second tap |
 | Hidden tools still reach the model | `hiddenTools` does not cover tools that come from the preset | A preset without them. Look at the request the model really gets. |
 | The agent is busy although it only waits | It kept its turn open until a certain time | A job in the background, then end the turn |
-| Web search stops after about six searches | The limit for use without a key | Send the laptop addresses instead of questions, or give it a key |
+| Web search stops after about six searches | The limit for use without a key | The desktop's own search on both devices: DuckDuckGo in an invisible Chrome, with a key only as the fallback |
 
 **Windows, DSH and OpenCode**
 
@@ -391,12 +373,12 @@ Every step passes the unit tests and one short bench run before the next.
 
 | Part | Desktop | Laptop | Undo |
 | --- | --- | --- | --- |
-| Plugin | Source: `packages/experimental/conversation-bridge`; settings: `..\desktop-bridge.yml`, `..\laptop\cordis.patch.yml` | `~\.dsh-bridge`, `~\bridge-install` | `python ..\deploy_bridge.py both --rollback`, then restart DSH. It keeps one earlier version. |
+| Plugin | Source: `packages/experimental/conversation-bridge`; settings: `..\desktop-bridge.yml`, `..\laptop\chat-agent.patch.yml` | `~\.dsh\chat-agent.patch.yml`, `~\bridge-install`, and the plugin in `~\.dsh\profiles\web\node_modules` | `python ..\deploy_bridge.py both --rollback`, then restart DSH. It keeps one earlier version. |
 | The chat as a whole | An entry in `~\.dsh\profiles\web\cordis.patch.yml`; its history in `..\harness-data` | `~\chat-files` | Take out the entry and restart DSH |
-| The laptop's agent | `..\laptop` | `~\bin`, two `HarnessBridgeLaptop` tasks | `bridge-down.ps1`; unregister the tasks; delete the folders above and the scripts in `bin` |
-| Its programs | `..\laptop\agent-tools` | `C:\agent-tools` | Take the rows that name the folder out of `cordis.patch.yml`, deploy, delete the folder |
+| The laptop's end of the chat | `..\laptop` | `~\bin`, `~\__LAPTOP_DATA__` | Delete `~\.dsh\chat-agent.patch.yml` and restart its DSH: then that is an ordinary DSH again |
+| Its programs | `..\laptop\agent-tools` | `C:\agent-tools` | Take the rows that name the folder out of `chat-agent.patch.yml`, deploy, delete the folder |
 | Model settings | `..\laptop\install-laptop-tasks.ps1` | Tasks `MuseStrata`, `Qwen4Strata` | Change `$museContext` or `$added`, then `deploy_bridge.py laptop --tasks` |
-| Phone page | `~\llm-control`, its laptop part in `laptop` | `~\llm-control`, tasks `PhoneDsh`, `PhoneOpenCode` | Unregister the tasks; delete the files that `deploy-laptop.ps1` lists |
+| Phone page | `~\llm-control`, its laptop part in `laptop` | `~\llm-control`, tasks `PhoneDsh`, `PhoneDshDesktop`, `PhoneOpenCode` | Unregister the tasks; delete the files that `deploy-laptop.ps1` lists |
 | Copied DSH | `sync-laptop.py` | `AppData\Roaming\npm\node_modules` | The laptop's earlier DSH was kept there as `dsh-before-<date>` |
 | Tasks that started by themselves | The saved XML files | | `Register-ScheduledTask <name> -Xml (Get-Content <name>.xml -Raw) -Force` |
 | Power, reachability | | | Step 3 with the old values; `tailscale set --unattended=false` |

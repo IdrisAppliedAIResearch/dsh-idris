@@ -276,7 +276,7 @@ export class BridgeHttpServer {
       ['POST', new RegExp(`^/api/conversations/${conversation}/approvals/${conversation}$`), async (match, request) => {
         const { allow } = await this.body(request);
         if (typeof allow !== 'boolean') throw new RequestError(400, 'allow must be true or false');
-        manager.answerApproval(id(match), id(match, 2), allow);
+        await manager.answerApproval(id(match), id(match, 2), allow);
         return {};
       }],
       ['POST', /^\/api\/laptop\/wake$/, async () => { manager.wakeLaptop(); return {}; }],
@@ -342,6 +342,12 @@ export class BridgeHttpServer {
         if (!isTurnDelivery(body)) throw new RequestError(400, 'invalid turn delivery');
         return { turn: await manager.acceptTurn(body) };
       }],
+      ['POST', /^\/v1\/approvals$/, async (_match, request) => {
+        const body = await this.body(request);
+        if (typeof body.conversation_id !== 'string' || typeof body.id !== 'string' || typeof body.allow !== 'boolean') throw new RequestError(400, 'conversation_id, id and allow are required');
+        await manager.answerApproval(body.conversation_id, body.id, body.allow);
+        return {};
+      }],
       ['POST', /^\/v1\/interrupt$/, async (_match, request) => {
         const body = await this.body(request);
         if (typeof body.conversation_id !== 'string') throw new RequestError(400, 'conversation_id is required');
@@ -349,7 +355,7 @@ export class BridgeHttpServer {
         return {};
       }],
       ['PUT', /^\/v1\/files$/, async (_match, request, url) => {
-        await manager.receiveFile(url.searchParams.get('conversation') ?? '', url.searchParams.get('name') ?? '', request);
+        await manager.receiveFile(url.searchParams.get('conversation') ?? '', url.searchParams.get('name') ?? '', request, url.searchParams.get('instead') ?? undefined);
         return {};
       }],
       ['GET', /^\/v1\/files$/, async (_match, _request, url) => ({ files: await listFiles(this.absolute(url)) })],

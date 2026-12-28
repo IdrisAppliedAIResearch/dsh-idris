@@ -56,15 +56,11 @@ export async function readJson(path: string): Promise<unknown> {
   }
 }
 
-/** Replace a JSON file atomically, riding out short-lived Windows sharing violations. */
-export async function writeJson(path: string, value: unknown): Promise<void> {
-  const body = JSON.stringify(value, null, 2);
-  await mkdir(dirname(path), { recursive: true });
-  const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, body, 'utf8');
+/** Rename a file, riding out short-lived Windows sharing violations. */
+export async function moveFile(from: string, to: string): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      await rename(temporary, path);
+      await rename(from, to);
       return;
     } catch (error: unknown) {
       const code = isRecord(error) ? error.code : undefined;
@@ -74,26 +70,22 @@ export async function writeJson(path: string, value: unknown): Promise<void> {
   }
 }
 
-/** Persists one conversation. Bursts of changes collapse into one write of the newest state, and a failed write is still owed. */
-export class JsonRouterStore {
-  private dirty: RouterState | undefined;
+/**
+ * A JSON file with one writer. It is replaced as a whole, bursts of changes
+ * collapse into one write of the newest state, and a failed write is still owed.
+ */
+export class JsonFile<State extends object> {
+  private dirty: State | undefined;
   private running: Promise<void> | undefined;
   private closed = false;
 
   constructor(readonly filePath: string) {}
 
-  async load(): Promise<Partial<RouterState> | undefined> {
-    const value = await readJson(this.filePath);
-    if (value === undefined) return undefined;
-    if (!isState(value)) throw new Error(`invalid conversation bridge state: ${this.filePath}`);
-    return value;
-  }
-
-  /** Schedule the live state; it is serialized when the write starts. */
-  save(state: RouterState): Promise<void> {
+  /** Schedule a state; a live one is serialized when the write starts. */
+  save(state: State): Promise<void> {
     if (this.closed) return Promise.resolve();
     this.dirty = state;
-    this.running ??= this.drain().finally(() => { this.running = undefined; });
+    this.running ??= this.drain();
     return this.running;
   }
 
@@ -110,15 +102,37 @@ export class JsonRouterStore {
 
   private async drain(): Promise<void> {
     await Promise.resolve();
-    while (this.dirty !== undefined) {
-      const state = this.dirty;
-      this.dirty = undefined;
-      try {
-        await writeJson(this.filePath, state);
-      } catch (error: unknown) {
-        this.dirty ??= state;
-        throw error;
+    try {
+      while (this.dirty !== undefined) {
+        const state = this.dirty;
+        this.dirty = undefined;
+        try {
+          await this.write(JSON.stringify(state, null, 2));
+        } catch (error: unknown) {
+          this.dirty ??= state;
+          throw error;
+        }
       }
+    } finally {
+      // In the same step as the last look, or a change that comes now would count on a writer that has left.
+      this.running = undefined;
     }
+  }
+
+  private async write(body: string): Promise<void> {
+    await mkdir(dirname(this.filePath), { recursive: true });
+    const temporary = `${this.filePath}.${process.pid}.tmp`;
+    await writeFile(temporary, body, 'utf8');
+    await moveFile(temporary, this.filePath);
+  }
+}
+
+/** Persists one conversation. */
+export class JsonRouterStore extends JsonFile<RouterState> {
+  async load(): Promise<Partial<RouterState> | undefined> {
+    const value = await readJson(this.filePath);
+    if (value === undefined) return undefined;
+    if (!isState(value)) throw new Error(`invalid conversation bridge state: ${this.filePath}`);
+    return value;
   }
 }

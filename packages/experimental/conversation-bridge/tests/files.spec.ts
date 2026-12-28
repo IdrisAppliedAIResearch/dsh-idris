@@ -1,12 +1,13 @@
 import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import LocalAttachmentStore from '@deepseek-ai/dsh-attachment-local';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts';
 import { inside, listFiles, namedIn, pathsIn, pictureSize, requireWritable, safeName, storeFile } from '../src/files.ts';
+import { toUserMessage } from '../src/harness.ts';
 import { handoverFrom } from '../src/remote.ts';
 import { directory, inputs, makePair, pause, texts, until, type Bridge } from './support.ts';
 
@@ -90,6 +91,10 @@ describe('handing files to the laptop', () => {
       await mkdir(join(files, name), { recursive: true });
       await writeFile(join(files, name, 'x.txt'), 'x');
     }
+    // Without a list of chats nobody knows which ones are gone.
+    await (await pair.startDesktop()).stop();
+    expect((await readdir(files)).sort()).toEqual(['chat', 'deadbeef', 'not-ours']);
+    await writeFile(join(pair.desktopConfig.dataDir, 'conversations.json'), '[]');
     await pair.startDesktop();
     expect((await readdir(files)).sort()).toEqual(['chat', 'not-ours']);
   });
@@ -371,6 +376,83 @@ describe('files an agent hands over', () => {
     expect(seen.map(text => text.split('\n')[1])).toEqual(['Here is tool.py.', 'tool.py is faster, and film.mp4 shows it.']);
     expect(seen.at(-1)).toMatch(/now in .*\]\n- from-desktop\/tool\.py$/);
     expect(desktop.manager.messages('chat').at(-1)?.files?.items?.map(item => item.size)).toEqual([4]);
+  });
+
+  it('gives the laptop the project that the desktop has built, always as it is now', async () => {
+    const pair = await makePair();
+    const project = join(pair.root, 'finder');
+    const [app, test, env, photos] = [join(project, 'src', 'app.py'), join(project, 'tests', 'test_app.py'), join(project, '.env'), join(pair.root, 'photos')];
+    const write = (id: string, path: string, content: string) => toolCallResponse(id, 'write', { file_path: path, content });
+    const laptop = await pair.startLaptop([textResponse('it runs'), textResponse('still runs'), textResponse('nothing new')]);
+    const desktop = await pair.startDesktop([
+      write('1', app, 'version = 1'), write('2', test, 'old test'), write('3', env, 'KEY=1'),
+      textResponse(`Built in [finder](${project.replaceAll('\\', '/')}), your [photos](${photos}) are untouched.`),
+      write('4', app, 'version = 2'), textResponse('Faster now.'),
+    ], ctx => {
+      ctx.tools.register(defineTool({
+        name: 'write', description: 'write', parameters: { file_path: { type: 'string', required: true }, content: { type: 'string', required: true } },
+        output: { schema: { type: 'object', additionalProperties: false, properties: {} }, render: () => [{ type: 'text', text: 'ok' }] },
+        execute: async args => { await mkdir(dirname(args.file_path), { recursive: true }); await writeFile(args.file_path, args.content); return {}; },
+      }));
+    });
+    // The person's own folder is named as well, but nobody worked in it.
+    await mkdir(photos);
+    await writeFile(join(photos, 'beach.jpg'), 'private');
+    const lastWeek = new Date(Date.now() - 7 * 24 * 3_600_000);
+    await utimes(join(photos, 'beach.jpg'), lastWeek, lastWeek);
+    const ask = async (text: string): Promise<void> => {
+      const answered = (): number => desktop.manager.turns('chat').filter(turn => turn.finishedAt !== undefined).length;
+      const before = answered();
+      desktop.manager.sendHuman('chat', { text });
+      await until(() => answered() === before + 1, text);
+    };
+    const copy = join(pair.laptopConfig.dataDir, 'files', 'chat', 'from-desktop');
+    const has = async (): Promise<string[]> => (await readdir(copy, { recursive: true, withFileTypes: true })).filter(item => item.isFile()).map(item => item.name).sort();
+    await ask('@desktop build a finder');
+    await ask('@laptop try it');
+    expect(await has()).toEqual(['app.py', 'test_app.py']);
+    expect(inputs(laptop.agent()).at(-1)).toContain('try it\n\n[Files sent along, now in that folder]\n- from-desktop/finder/src/app.py\n- from-desktop/finder/tests/test_app.py');
+
+    // The next answer does not name the folder again, and a file is gone.
+    await rm(test);
+    await ask('@desktop faster please');
+    await ask('@laptop again');
+    expect([await has(), await readFile(join(copy, 'finder', 'src', 'app.py'), 'utf8')]).toEqual([['app.py'], 'version = 2']);
+    await ask('@laptop and?');
+    expect(inputs(laptop.agent()).at(-1)).toMatch(/\nand\?$/);
+  });
+
+  it('gives the laptop the repository that the desktop wrote in, also if its answer gets the name wrong', async () => {
+    const pair = await makePair();
+    const project = join(pair.root, 'tools', 'twins');
+    const write = (id: string, path: string, content: string) => toolCallResponse(id, 'write', { file_path: path, content });
+    const laptop = await pair.startLaptop([textResponse('it runs')]);
+    const desktop = await pair.startDesktop([
+      write('1', join(project, 'README.md'), 'Twins'), write('2', join(project, 'src', 'main.py'), 'print()'), write('3', join(pair.root, 'notes.txt'), 'todo'),
+      // The model read the path "tools\\twins" as a tab and "wins". It also names a folder inside the project.
+      textResponse(`Built in [tools/wins](tools/wins), sources in ${join(project, 'src')}.`),
+    ], ctx => {
+      ctx.tools.register(defineTool({
+        name: 'write', description: 'write', parameters: { file_path: { type: 'string', required: true }, content: { type: 'string', required: true } },
+        output: { schema: { type: 'object', additionalProperties: false, properties: {} }, render: () => [{ type: 'text', text: 'ok' }] },
+        execute: async args => { await mkdir(dirname(args.file_path), { recursive: true }); await writeFile(args.file_path, args.content); return {}; },
+      }));
+    });
+    await mkdir(join(project, '.git'), { recursive: true });
+    await writeFile(join(project, '.git', 'HEAD'), 'ref: refs/heads/main');
+    await mkdir(join(project, 'pytest-cache-files-x1'));
+    await writeFile(join(project, 'pytest-cache-files-x1', 'README.md'), 'left behind');
+    for (const text of ['@desktop build a finder', '@laptop try it']) {
+      desktop.manager.sendHuman('chat', { text });
+      await until(() => desktop.manager.turns('chat').at(-1)?.finishedAt !== undefined, text);
+    }
+    expect(inputs(laptop.agent()).at(-1)).toMatch(/try it\n\n\[Files sent along, now in that folder\]\n- from-desktop\/twins\/README\.md\n- from-desktop\/twins\/src\/main\.py$/);
+  });
+
+  it('names a folder with many files in one line', async () => {
+    const files = { folder: 'C:\\chat', sources: [], names: [...Array.from({ length: 6 }, (_value, index) => `logs/${index}.txt`), 'from-desktop/tool.py', 'from-desktop/app/a.py'] };
+    const { content } = await toUserMessage({ id: 'm', sequence: 1, conversationId: 'chat', sender: 'human', kind: 'text', text: 'look', rawText: 'look', createdAt: '', audience: 'laptop', files }, 'prompt');
+    expect(content).toEqual([{ type: 'text', text: '[This chat\'s folder: C:\\chat]\nlook\n\n[Files sent along, now in that folder]\n- logs/ (6 files)\n- from-desktop/tool.py\n- from-desktop/app/a.py' }]);
   });
 
   it('attaches what the desktop agent wrote and names, as it was at that moment', async () => {

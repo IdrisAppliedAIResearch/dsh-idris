@@ -23,7 +23,7 @@ What we run next to DSH: plugins for local models on a Windows PC, skills, and e
 Two parts of `bridge` are worth a look of their own:
 
 - **[Bring another device on board](bridge/playbook/README.md):** the steps, the measurements, the tests and the pitfalls, with the scripts that were used.
-- **[Test the two agents together](bridge/scenarios):** a bench that holds more than 100 made-up conversations with them, the way a person would, and records what both did. `python bench.py` explains itself. It needs both computers.
+- **[Test the two agents together](bridge/scenarios):** a bench that holds more than 100 made-up conversations with them, the way a person would, and records what both did. In some of them a local model plays the person. It allows removals by itself, but only in its own test folders. `python bench.py` explains itself. It needs both computers.
 
 ## Set it up
 
@@ -52,7 +52,7 @@ Nothing of one PC belongs in a file: use `homedir()` in code, and `__NAME__` wit
 
 - **The guards are not walls.** The removal check recognises the usual commands and looks at where a path really leads. An agent that can run any command can still find a way around it. Keep backups.
 - **`WORK_WITHOUT_ASKING`** in `settings.json` is `false`. With `true`, the removal plugin also tells the model that it needs no permission for anything but removals.
-- **Everyone who can write in the shared chat can act on the laptop as its administrator.** As published, the agent there may do everything and asks nobody, because it is meant to maintain the laptop. If you do not want that, leave out `DSH_PERMISSION_MODE` in [step 6](bridge/playbook/README.md#step-6-its-agent-and-the-chat) of the set-up. Keep the chat in your private network, never on the internet.
+- **Everyone who can write in the shared chat can act on the laptop as its administrator.** As published, the agent there may do everything, because it is meant to maintain the laptop. It asks only before it deletes something, and whoever can write in the chat can answer that, too. If you do not want that, leave out `DSH_PERMISSION_MODE` in [step 8](bridge/playbook/README.md#step-8-the-chat) of the set-up. Keep the chat in your private network, never on the internet.
 - **Leave the chat's login on,** unless only your own devices are in that network. It asks for the text in `~/agent-channel/ui.token`; put a long random one there. Only a file `no-auth` next to it that contains `1` turns the login off.
 - **DSH's address for the phone signs in by itself.** Whoever reaches it, through [desktop-controls](https://github.com/IdrisAppliedAIResearch/desktop-controls), works as you on that computer. Private network only.
 - The browser refuses private addresses, login pages and password fields. Text from a page is marked as data, but a model can still be misled by it.

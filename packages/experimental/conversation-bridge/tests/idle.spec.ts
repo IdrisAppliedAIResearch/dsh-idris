@@ -1,8 +1,12 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { Service, type Context } from '@deepseek-ai/cordis';
+import { createMessage } from '@deepseek-ai/dsh-llm';
+import { SessionId } from '@deepseek-ai/dsh-session';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts';
+import { textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts';
 import type { Config } from '../src/config.ts';
-import { listen, makePair, pause, StubShell, texts, until } from './support.ts';
+import { directory, gateTool, listen, makePair, pause, StubShell, texts, until } from './support.ts';
 
 const QUIET_MS = 40;
 /** The regular housekeeping, which otherwise runs every few seconds. */
@@ -60,6 +64,29 @@ describe('when there is nothing to do', () => {
     jobs[0]!.finishedAt = Date.now();
     await pause(QUIET_MS + 20);
     housekeeping();
+    await until(() => pair.commands().includes('down.ps1'), 'stopped');
+  });
+
+  it('leaves a harness alone that the person has started, or works in', async () => {
+    const pair = await idlePair();
+    const marker = join(await directory(), 'started-by-chat');
+    const laptopConfig = pair.laptopConfig as { -readonly [Key in keyof Config]: Config[Key] };
+    laptopConfig.idle = { ...laptopConfig.idle!, onlyWhile: marker };
+    let gate!: ReturnType<typeof gateTool>;
+    const laptop = await pair.startLaptop([toolCallResponse('call', 'work', {}), textResponse('done')], async ctx => { await pair.useShell(ctx); gate = gateTool(ctx); });
+    const quiet = async (): Promise<void> => { await pause(QUIET_MS + 20); housekeeping(); await pause(20); };
+    await quiet();
+    expect(pair.commands()).toEqual([]);
+    // Started by a chat, but the person uses it for something of their own.
+    await writeFile(marker, '');
+    const own = await laptop.ctx.agentLoop.create(SessionId('private'), { provider: 'mock', model: 'mock' });
+    own.followup(createMessage({ role: 'user', content: [{ type: 'text', text: 'my own work' }], source: { kind: 'user' } }));
+    await until(() => gate.started() === 1, 'working');
+    await quiet();
+    expect(pair.commands()).toEqual([]);
+    gate.release();
+    await own.whenIdle();
+    await quiet();
     await until(() => pair.commands().includes('down.ps1'), 'stopped');
   });
 

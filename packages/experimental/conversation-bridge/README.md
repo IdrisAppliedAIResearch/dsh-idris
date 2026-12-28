@@ -7,7 +7,7 @@ kind: "package-reference"
 
 ## Summary
 
-This experimental plugin runs inside DeepSeek Harness on a desktop and on a laptop. It binds each shared chat to one session per device, lets the desktop agent give the laptop agent work through tools, and serves the chat app. The desktop is the hub: it owns the turn ledger and makes every connection. The laptop accepts work and holds results until the desktop has them.
+This experimental plugin runs inside DeepSeek Harness on a desktop and on a laptop: on each device in the harness that the person uses there, so there is no second one to start, open or keep up to date. It binds each shared chat to one session per device, listed there under the chat's title, lets the desktop agent give the laptop agent work through tools, and serves the chat app. The desktop is the hub: it owns the turn ledger and makes every connection. The laptop accepts work and holds results until the desktop has them.
 
 ## Turn contract
 
@@ -29,7 +29,7 @@ The devices exchange state through `POST /v1/sync`. `GET /v1/health` carries a p
 
 ## Files
 
-Each conversation has one folder on the laptop under `receivedFilesDir`. Every message names it, and the laptop agent keeps its own files there, scratch files included, because the folder goes with the chat. A picture or recording from the person is saved there as well, because that device's model may not see or hear. A recording is written down by the desktop when its harness offers speech recognition, and both agents get the words. `laptop_send` keeps an exact copy of `files` on the desktop when it is called, and that copy is uploaded right before the message is delivered. Files that the desktop agent's answers name go along with the next message to the laptop, up to 10 MB, into the folder `from-desktop` there. So "@laptop run the new version" works, and the laptop can check what it is asked to check. `laptop_fetch` copies the other way: without a destination into the chat's own folder on the desktop, otherwise to a place the calling session's sandbox policy allows, with links resolved. Transfers are limited to 500 files and 200 MB, skip links and rebuildable folders such as `node_modules`, and leave no partial file behind. Deleting a conversation deletes its folders on both devices.
+Each conversation has one folder on the laptop under `receivedFilesDir`. Every message names it, and the laptop agent keeps its own files there, scratch files included, because the folder goes with the chat. A picture or recording from the person is saved there as well, because that device's model may not see or hear. A recording is written down by the desktop when its harness offers speech recognition, and both agents get the words. `laptop_send` keeps an exact copy of `files` on the desktop when it is called, and that copy is uploaded right before the message is delivered. Project folders that its answers name, and git repositories in its workspace even if they are not named, go along with the person's messages to the laptop if it has worked in them, whenever they have changed: up to 300 files and 10 MB, without rebuildable folders and without files whose names look like keys. Files that the desktop agent's answers name go along with the next message to the laptop, up to 10 MB, into the folder `from-desktop` there. So "@laptop run the new version" works, and the laptop can check what it is asked to check. `laptop_fetch` copies the other way: without a destination into the chat's own folder on the desktop, otherwise to a place the calling session's sandbox policy allows, with links resolved. Transfers are limited to 500 files and 200 MB, skip links and rebuildable folders such as `node_modules`, and leave no partial file behind. Deleting a conversation deletes its folders on both devices.
 
 A message can carry files: a document from the person, up to 25 MB (`kind: "file"` with `name` and `data_base64`), what `laptop_send` sent, files in the laptop's folder that the laptop agent's answer names, files the desktop agent presented, and files that its answer names and that it wrote, or that appeared in its workspace or among the temporary files during that turn. So a picture made only for the chat can stay a temporary file. For pictures the message also gives the width and height, if the file tells them. A document reaches every agent that the message is for, and the other one as soon as the person asks it something. All are copies from that moment, served by `GET /api/files/<message>/<number>` as plain text, pictures, PDF or a download, never as a page. Names that look like keys or credentials are left out.
 
@@ -39,7 +39,7 @@ A message can carry files: a document from the person, up to 25 MB (`kind: "file
 
 ## Configuration
 
-See `src/config.ts`. Listeners must be loopback, paths absolute, and script arguments plain words. Message text never reaches a command line. `allowedHosts` lists the names the chat app may be served under. Requests from any other origin are refused, with or without a login.
+See `src/config.ts`. `preset` names the agent preset for the chats' sessions, so that they can have fewer tools than the person's own. `idle` stops the harness after a time without work and unloads the model that a chat had loaded. Any session at work counts, the person's own included, and with `onlyWhile` it applies only while that file exists: a harness that the person started stays on. Listeners must be loopback, paths absolute, and script arguments plain words. Message text never reaches a command line. `allowedHosts` lists the names the chat app may be served under. Requests from any other origin are refused, with or without a login.
 
 ## Model Experience
 
@@ -54,7 +54,7 @@ Main agents get a short prompt section and these tools; subagents get neither.
 
 `src/client` is the plugin's half in the DSH web page. It registers a `tool.call.toolview` for each bridge tool, so a call reads as one line with its outcome and opens to the full text.
 
-A permission request from a chat's desktop agent is offered in the chat as well as in the harness, and the first answer decides. If it is about cancelling a reminder, it gives the reminder's title instead of its number. An `ask_user_question` call is posted as a message with `choices`. While the harness waits for it, the person's next message to that agent is its answer; afterwards replies are ordinary messages.
+A permission request from a chat's agent, on either device, is offered in the chat as well as in the harness of that device, and the first answer decides. The laptop's requests travel with `POST /v1/sync` and the answers with `POST /v1/approvals`; the desktop agent never sees or answers them. The chat shows the reason that the agent gave, and the whole command. If it is about cancelling a reminder, it gives the reminder's title instead of its number. An `ask_user_question` call is posted as a message with `choices`. While the harness waits for it, the person's next message to that agent is its answer; afterwards replies are ordinary messages.
 
 ## Validation
 

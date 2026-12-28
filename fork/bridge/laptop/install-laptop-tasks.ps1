@@ -1,33 +1,19 @@
 # Idempotent laptop setup for the shared chat. Run elevated on the laptop.
-#   - adds a bridge task that works with nobody signed in
-#   - lets the Muse model run on battery and with nobody signed in
-#   - runs the agent, everything it starts, and the models at full speed (see full-speed.ps1)
-#   - keeps the laptop awake while the agent runs (see stay-awake.ps1)
+#   - lets the models run on battery and with nobody signed in, at full speed (see full-speed.ps1)
 #   - keeps every one of these tasks on demand: no boot or logon triggers
+# The agent itself works in the laptop's DSH, whose tasks belong to llm-control\phone-services.ps1.
 $ErrorActionPreference = 'Stop'
 $user = "$env:COMPUTERNAME\__LAPTOP_USER__"
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Hidden `
     -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
 $settings.IdleSettings.StopOnIdleEnd = $false
 
-$bridge = Get-ScheduledTask -TaskName 'HarnessBridgeLaptop'
-$encoded = [regex]::Match($bridge.Actions[0].Arguments, '(?<=-EncodedCommand )\S+').Value
-$launcher = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($encoded))
-foreach ($helper in 'stay-awake', 'full-speed') {
-    $line = ". '__LAPTOP_HOME__\bin\$helper.ps1'`n"
-    if (-not $launcher.Contains($line)) { $launcher = $line + $launcher }
-}
-$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($launcher))
-$bridge.Actions[0].Arguments = $bridge.Actions[0].Arguments -replace '(?<=-EncodedCommand )\S+', $encoded
-Set-ScheduledTask -TaskName 'HarnessBridgeLaptop' -Action $bridge.Actions -Settings $settings | Out-Null
 $headless = New-ScheduledTaskPrincipal -UserId $user -LogonType S4U -RunLevel Highest
-Register-ScheduledTask -TaskName 'HarnessBridgeLaptopHeadless' -Action $bridge.Actions -Principal $headless -Settings $settings `
-    -Description 'On-demand laptop agent harness for when nobody is signed in' -Force | Out-Null
 
 # Largest context at which Muse Glimmer stays entirely in the 12 GB of GPU memory, measured
 # 2026-12-27 by loading it and reading a 10,000-token prompt. One step more (219,136) spills into
 # system RAM, and at 245,760 reading drops from about 1,300 to 320 tokens/s. The spill only shows
-# while it reads, not when idle. Keep contextWindow in harness.cordis.patch.yml equal to this.
+# while it reads, not when idle. Keep contextWindow in phone-dsh.patch.yml equal to this.
 $museContext = 218112
 
 # What each model gets besides its own settings: the log from which the phone UI reads its exact speed, and its
@@ -54,7 +40,7 @@ foreach ($name in $added.Keys) {
     Register-ScheduledTask -TaskName $name -Action (New-ScheduledTaskAction -Execute $action.Execute -Argument "$arguments $($added[$name])$quote") `
         -Principal $headless -Settings $settings -Description 'On-demand local model' -Force | Out-Null
 }
-foreach ($name in 'HarnessBridgeLaptop', 'HarnessBridgeLaptopHeadless', 'MuseStrata', 'Qwen4Strata') {
+foreach ($name in 'MuseStrata', 'Qwen4Strata') {
     $task = Get-ScheduledTask -TaskName $name
     '{0}: logon={1} triggers={2} battery-start-blocked={3} battery-stop={4} state={5}' -f $name, $task.Principal.LogonType,
         @($task.Triggers | Where-Object { $_ }).Count, $task.Settings.DisallowStartIfOnBatteries, $task.Settings.StopIfGoingOnBatteries, $task.State

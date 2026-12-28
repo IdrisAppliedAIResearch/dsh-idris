@@ -18,7 +18,7 @@
     "port": 4101,
     "start": "C:/Users/user/bin/bridge-up.ps1",
     "stop": "C:/Users/user/bin/bridge-down.ps1",
-    "settings": "C:/Users/user/.dsh-bridge/profiles/bridge-laptop/cordis.patch.yml"
+    "settings": "C:/Users/user/.dsh/chat-agent.patch.yml"
   },
   "desktop": {
     "chat": "http://127.0.0.1:4100",

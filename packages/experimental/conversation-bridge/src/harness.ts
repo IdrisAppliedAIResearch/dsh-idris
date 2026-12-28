@@ -78,6 +78,8 @@ export interface SessionBindingOptions {
   readonly cwd: string;
   readonly agentOptions?: AgentOptions;
   readonly presets?: AgentPresetService;
+  /** Which of them a new session gets, if not the harness's default. */
+  readonly preset?: string;
   readonly attachments?: AttachmentStore;
   /** Runs once for a session this binding had to create, not for one it found. */
   readonly onCreated?: (agent: Agent) => void;
@@ -139,7 +141,16 @@ function summarize(message: BridgeMessage, role: BridgeMessageSource['role']): s
   return `${TITLES[message.sender]}${role === 'context' ? ' in the shared chat' : ''}: ${line}`;
 }
 
-const listed = (heading: string, paths: readonly string[]): string => `\n\n[${heading}]\n${paths.map(path => `- ${path}`).join('\n')}`;
+/** Paths for a model to read. A folder with many files takes one line, because it can look for itself. */
+function listed(heading: string, paths: readonly string[]): string {
+  const folders = new Map<string, string[]>();
+  for (const path of paths) {
+    const folder = /^(?:from-\w+\/)?(?!from-)[^/\\:]+\//.exec(path)?.[0] ?? path;
+    folders.set(folder, [...folders.get(folder) ?? [], path]);
+  }
+  const lines = [...folders].flatMap(([folder, files]) => files.length > 5 ? [`${folder} (${files.length} files)`] : files);
+  return `\n\n[${heading}]\n${lines.map(line => `- ${line}`).join('\n')}`;
+}
 
 /** Files of the laptop agent that the desktop agent may read without fetching them. */
 export const filesHere = (paths: readonly string[]): string => listed('Files it names, already copied to this desktop', paths);
@@ -690,7 +701,7 @@ export class SessionBinding {
       const missing = error instanceof SessionPersistenceNotFoundError
         || (error instanceof Error && /not found|not configured|does not exist/i.test(error.message));
       if (!missing) throw error;
-      const preset = presets === undefined ? undefined : await resolvePreset(presets, undefined);
+      const preset = presets === undefined ? undefined : await resolvePreset(presets, this.options.preset);
       this.handle = await this.registry.create({
         sessionId,
         meta: { cwd: this.options.cwd, ...(preset === undefined ? {} : { agentPreset: preset }) },

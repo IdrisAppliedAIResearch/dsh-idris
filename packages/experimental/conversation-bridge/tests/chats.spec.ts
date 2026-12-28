@@ -1,9 +1,10 @@
-import { mkdir, readdir, readFile, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createMessage, type GenerateOptions } from '@deepseek-ai/dsh-llm';
 import { describe, expect, it } from 'vitest';
 import { textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts';
 import type { TurnRecord } from '../src/router.ts';
+import { JsonFile } from '../src/store.ts';
 import { listen, makePair, texts, type Bridge, until } from './support.ts';
 
 const turnOf = (bridge: Bridge, device: 'desktop' | 'laptop' = 'laptop', id = 'chat'): TurnRecord | undefined =>
@@ -35,6 +36,29 @@ describe('keeping chats', () => {
     expect((await pair.startDesktop()).manager.listConversations()).toEqual([]);
   });
 
+  it('brings a session that the person has archived in the harness back into its list when the chat goes on', async () => {
+    const pair = await makePair();
+    const archived: string[] = [];
+    const calls: string[] = [];
+    const workspaceRegistry = {
+      get archivedSessionIds() { return archived; },
+      resolveByPath: () => Promise.resolve(undefined),
+      unarchiveSession: (id: string) => { calls.push(id); archived.splice(archived.indexOf(id), 1); return Promise.resolve(); },
+    };
+    const laptop = await pair.startLaptop([textResponse('one'), textResponse('two'), textResponse('three')], ctx => { ctx.provide('workspaceRegistry', workspaceRegistry); });
+    const desktop = await pair.startDesktop([]);
+    const ask = async (text: string, answer: string): Promise<void> => {
+      desktop.manager.sendHuman('chat', { text: `@laptop ${text}` });
+      await until(() => texts(desktop).includes(answer), answer);
+    };
+    await ask('hello', 'one');
+    expect(calls).toEqual([]);
+    archived.push('somebody-elses', laptop.manager.conversationConfig('chat').sessionId);
+    await ask('and now?', 'two');
+    await ask('once more', 'three');
+    expect([calls, archived]).toEqual([[laptop.manager.conversationConfig('chat').sessionId], ['somebody-elses']]);
+  });
+
   it('deletes the laptop half of a chat too, as soon as the laptop is reachable', async () => {
     const pair = await makePair();
     const laptop = await pair.startLaptop([textResponse('laptop here')]);
@@ -55,6 +79,85 @@ describe('keeping chats', () => {
     await until(async () => (await readFile(join(pair.desktopConfig.dataDir, 'deleted.json'), 'utf8')).trim() === '[]', 'deletion settled');
   });
 
+  it('has the newest state on the disk when a save is done, however many come at once', async () => {
+    const pair = await makePair();
+    const file = new JsonFile<{ value: number }>(join(pair.root, 'state.json'));
+    let value = 0;
+    for (let round = 0; round < 40; round += 1) {
+      // Changes arrive with whatever else has just finished on the disk.
+      await Promise.all(Array.from({ length: 12 }, async () => {
+        for (let step = 0; step < 4; step += 1) {
+          await stat(pair.root);
+          value += 1;
+          await file.save({ value });
+        }
+      }));
+      expect(JSON.parse(await readFile(file.filePath, 'utf8'))).toEqual({ value });
+    }
+  });
+
+  it('deletes many chats in quick succession, on both devices, and leaves nothing behind', async () => {
+    const pair = await makePair();
+    const names = Array.from({ length: 12 }, (_value, index) => `Chat ${index}`);
+    const laptop = await pair.startLaptop(names.map(name => textResponse(`answer to ${name}`)));
+    const desktop = await pair.startDesktop([]);
+    const chats = await Promise.all(names.map(title => desktop.manager.createConversation({ title })));
+    for (const chat of chats) desktop.manager.sendHuman(chat.id, { text: '@laptop hello' });
+    await until(() => chats.every(chat => texts(desktop, chat.id).length === 2), 'all answers');
+    // As a person tidies up: some one after the other, some at once.
+    for (const chat of chats.slice(0, 6)) await desktop.manager.deleteConversation(chat.id);
+    await Promise.all(chats.slice(6).map(chat => desktop.manager.deleteConversation(chat.id)));
+    const histories = async (folder: string): Promise<string[]> => (await readdir(folder)).filter(name => chats.some(chat => name.startsWith(chat.id))).sort();
+    const all = chats.map(chat => `${chat.id}.json`).sort();
+    expect([await histories(pair.desktopConfig.dataDir), await histories(join(pair.desktopConfig.dataDir, 'deleted'))]).toEqual([[], all]);
+    await until(() => laptop.manager.listConversations().length === 1, 'laptop forgot the chats');
+    await until(async () => (await histories(pair.laptopConfig.dataDir)).length === 0, 'laptop files removed');
+    await until(async () => {
+      // Not without a pause: Windows does not replace a file while somebody is reading it.
+      await new Promise<void>(resolve => { setTimeout(resolve, 200); });
+      return (await readFile(join(pair.desktopConfig.dataDir, 'deleted.json'), 'utf8')).trim() === '[]';
+    }, 'deletions settled');
+    expect(JSON.parse(await readFile(join(pair.desktopConfig.dataDir, 'conversations.json'), 'utf8'))).toMatchObject([{ id: 'chat' }]);
+  });
+
+  it('keeps a deleted chat for a week from its deletion, however old it is', async () => {
+    const pair = await makePair();
+    const first = await pair.startDesktop();
+    const old = await first.manager.createConversation({ title: 'Last summer' });
+    first.manager.sendHuman(old.id, { text: '@desktop hello' });
+    await until(() => texts(first, old.id).length === 2, 'reply');
+    await first.stop();
+    const lastSummer = new Date(Date.now() - 180 * 24 * 3_600_000);
+    await utimes(join(pair.desktopConfig.dataDir, `${old.id}.json`), lastSummer, lastSummer);
+    const second = await pair.startDesktop();
+    await second.manager.deleteConversation(old.id);
+    await second.stop();
+    await pair.startDesktop();
+    expect(await readdir(join(pair.desktopConfig.dataDir, 'deleted'))).toEqual([`${old.id}.json`]);
+  });
+
+  it('finishes a deletion that a crash has cut off, but never on the word of a missing list', async () => {
+    const pair = await makePair();
+    const { dataDir } = pair.desktopConfig;
+    const first = await pair.startDesktop([textResponse('one'), textResponse('two')]);
+    const [gone, kept] = [await first.manager.createConversation({ title: 'Gone' }), await first.manager.createConversation({ title: 'Kept' })];
+    for (const { id } of [gone, kept]) {
+      first.manager.sendHuman(id, { text: '@desktop hello' });
+      await until(() => texts(first, id).length === 2, 'reply');
+    }
+    await first.stop();
+    const list = join(dataDir, 'conversations.json');
+    const registry = JSON.parse(await readFile(list, 'utf8')) as Array<{ id: string }>;
+    await writeFile(join(dataDir, `${kept.id}.json.backup`), 'made by the person');
+    await rm(list);
+    await (await pair.startDesktop()).stop();
+    expect(await readdir(dataDir)).toEqual(expect.arrayContaining([`${gone.id}.json`, `${kept.id}.json`]));
+    await writeFile(list, JSON.stringify(registry.filter(({ id }) => id === kept.id)));
+    await pair.startDesktop();
+    expect(await readdir(join(dataDir, 'deleted'))).toEqual([`${gone.id}.json`]);
+    expect(await readdir(dataDir)).toEqual(expect.arrayContaining([`${kept.id}.json`, `${kept.id}.json.backup`]));
+  });
+
   it('empties the bin after a week', async () => {
     const pair = await makePair();
     const bin = join(pair.desktopConfig.dataDir, 'deleted');
@@ -73,6 +176,7 @@ describe('keeping chats', () => {
     expect(created.title).toBe('New conversation');
     expect(created.sessionId).toMatch(/^session-[0-9a-f-]{36}$/);
     expect((await desktop.manager.createConversation({ title: 'Test', quiet: true })).sessionId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(desktop.manager.listConversations().filter(chat => chat.title !== 'Chat').map(({ title, quiet }) => [title, quiet])).toEqual(expect.arrayContaining([['New conversation', false], ['Test', true]]));
     desktop.manager.sendHuman(created.id, { text: '@desktop hello' });
     await until(() => turnOf(desktop, 'desktop', created.id)?.state === 'failed', 'clear failure');
     expect(turnOf(desktop, 'desktop', created.id)?.detail).toContain('no ready model');

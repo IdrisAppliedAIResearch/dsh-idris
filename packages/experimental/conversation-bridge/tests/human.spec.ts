@@ -254,13 +254,13 @@ describe('messages from the human', () => {
     expect(shown).toMatchObject({ tool: 'pwsh', reason: 'This removes a file.' });
     const needsYou = () => desktop.manager.listConversations().map(chat => chat.needs_you);
     expect(needsYou()).toEqual([true]);
-    desktop.manager.answerApproval('chat', shown!.id, true);
+    await desktop.manager.answerApproval('chat', shown!.id, true);
     expect(await first.outcome).toBe('allowed-once');
     // The card in the harness is withdrawn, and a late second answer is refused.
     expect((first.request as { signal?: AbortSignal }).signal?.aborted).toBe(true);
     expect(desktop.manager.pendingApprovals('chat')).toEqual([]);
     expect(needsYou()).toEqual([false]);
-    expect(() => { desktop.manager.answerApproval('chat', shown!.id, false); }).toThrow(/already answered/);
+    await expect(desktop.manager.answerApproval('chat', shown!.id, false)).rejects.toThrow(/already answered/);
 
     const stopped = new AbortController();
     const second = ask(agent, stopped.signal);
@@ -272,6 +272,33 @@ describe('messages from the human', () => {
     // Sessions outside the chat are answered by the harness alone.
     const other = await desktop.ctx.agentLoop.create(SessionId('private'), { provider: 'mock', model: 'mock' });
     expect(await ask(other).outcome).toBe('unavailable');
+  });
+
+  it('brings a permission request of the laptop agent to the person, and the answer back', async () => {
+    const pair = await makePair();
+    const laptop = await pair.startLaptop([textResponse('ready')]);
+    const desktop = await pair.startDesktop();
+    desktop.manager.sendHuman('chat', { text: '@laptop hello' });
+    await until(() => texts(desktop).includes('ready'), 'laptop agent running');
+    const agent = laptop.agent()!;
+    const ask = (reason: string) => laptop.ctx.waterfall(scopeTarget(agent, agent), 'approval/request', { agent, toolName: 'pwsh', reason } as never, () => Promise.resolve('unavailable' as never));
+    const outcomes = [ask('This removes a file.'), ask('Removal approval: the command below removes data. Why: It is only a test.')];
+    await until(() => desktop.manager.pendingApprovals('chat').length === 2, 'shown on the desktop');
+    const [first, second] = desktop.manager.pendingApprovals('chat');
+    expect(first).toMatchObject({ device: 'laptop', tool: 'pwsh', reason: 'This removes a file.' });
+    expect(second).toMatchObject({ reason: 'It is only a test.' });
+    expect(desktop.manager.listConversations()[0]).toMatchObject({ needs_you: true });
+    const answer = async (id: string, allow: boolean): Promise<number> => (await fetch(`${desktop.base}/api/conversations/chat/approvals/${id}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ allow }) })).status;
+    expect([await answer(first!.id, true), await answer(second!.id, false)]).toEqual([200, 200]);
+    expect(await Promise.all(outcomes)).toEqual(['allowed-once', 'rejected']);
+    await until(() => desktop.manager.pendingApprovals('chat').length === 0, 'gone');
+    expect(await answer(first!.id, true)).toBe(404);
+
+    // Nobody could pass on an answer while the laptop is away.
+    void ask('Later.');
+    await until(() => desktop.manager.pendingApprovals('chat').length === 1, 'third request shown');
+    await laptop.stop();
+    await until(() => desktop.manager.pendingApprovals('chat').length === 0, 'not offered any more');
   });
 
   it('names the reminder that is to be cancelled, instead of its number', async () => {
@@ -294,7 +321,7 @@ describe('messages from the human', () => {
     void ask('unknown');
     await until(() => desktop.manager.pendingApprovals('chat').length === 2, 'requests shown');
     expect(desktop.manager.pendingApprovals('chat').map(({ reason, command }) => [reason, command])).toEqual([['Cancel the reminder “Take your vitamins”?', ''], ['It removes data.', '']]);
-    for (const { id: request } of desktop.manager.pendingApprovals('chat')) desktop.manager.answerApproval('chat', request, true);
+    for (const { id: request } of desktop.manager.pendingApprovals('chat')) await desktop.manager.answerApproval('chat', request, true);
     deleting.release();
   });
 

@@ -1,12 +1,13 @@
 # Shared chat: desktop agent, laptop agent, and you
 
-The chat is a DSH plugin, `packages/experimental/conversation-bridge` in the DeepSeek Harness repository. It runs inside DSH on both devices. Nothing about it starts at boot.
+The chat is a DSH plugin, `packages/experimental/conversation-bridge` in the DeepSeek Harness repository. It runs inside DSH on both devices, so every chat is also a session in the DSH of the device that works on it, under the same name. Nothing about it starts at boot.
 
 ## Using it
 
 - **In DSH on the desktop:** tell the agent to work with the laptop. The first time a session does, a chat for it appears in the chat app.
 - **In the chat app:** `https://__DESKTOP_HOST__:8446/group/`, while DSH runs. Choose who should answer, or start a message with `@desktop` or `@laptop`. With neither, both answer: the desktop leads, and the laptop then checks and completes that answer instead of doing the same work again. What only the laptop can know, the desktop passes on to it. A 👍 means it has nothing to add. It goes ahead alone only if the desktop cannot begin within 20 seconds, for example because its model is still loading, or after 10 minutes.
-- **In Desktop Controls** (`http://__DESKTOP__:4098`): choose Laptop in the header. Its model, its own DSH and OpenCode, its chat agent, sleep, wake and shutdown are there. A stopped chat agent starts again when it is needed.
+- **In DSH on the phone:** the desktop's at `https://__DESKTOP_HOST__:8445/`, the laptop's at `https://__LAPTOP_HOST__:8445/`. The chats are in the list at the left, under PycharmProjects, and can be watched at work there.
+- **In Desktop Controls** (`http://__DESKTOP__:4098`): choose Laptop in the header. Its model, DSH, OpenCode, sleep, wake and shutdown are there. DSH says when it works on a chat.
 - `chat-on.ps1` gets both devices ready ahead of time. `chat-off.ps1` frees the laptop and stops DSH. Neither is required: starting DSH is enough, and the laptop starts when it is first needed.
 
 ## How it behaves
@@ -15,7 +16,7 @@ The chat is a DSH plugin, `packages/experimental/conversation-bridge` in the Dee
 | --- | --- |
 | Laptop asleep | A wake-on-LAN packet is sent over the network, Wi-Fi included, and the message waits. |
 | Laptop off or away | It cannot be woken over Wi-Fi when it is fully off, so use Sleep instead of Shut down when you want to reach it later. The message waits up to 60 minutes and is delivered if the laptop returns. After that it is dropped, never run late. |
-| Laptop on, its harness not running | The desktop starts it over SSH, in your session if you are signed in, otherwise without a desktop. |
+| Laptop on, its DSH not running | The desktop starts it over SSH, in your session if you are signed in, otherwise without a desktop. It is the same DSH that you start from Desktop Controls. |
 | No model loaded on the laptop | Muse Glimmer is started. Another healthy model is used as it is. A loading model is waited for. |
 | Model cannot start | The task fails with the script's reason, for example VRAM in use. |
 | Laptop busy | The desktop agent's extra messages are refused, unless it is correcting the running task or queueing another. Yours reach the running task at its next step. |
@@ -23,17 +24,18 @@ The chat is a DSH plugin, `packages/experimental/conversation-bridge` in the Dee
 | Laptop harness or device restarts mid-task | The task is reported as interrupted. It is never rerun on its own. |
 | Laptop unreachable mid-task | The task stays open. The desktop agent is told after 10 minutes, and gets the result if the laptop returns. |
 | Desktop DSH restarts mid-task | The laptop keeps working. The result is delivered when DSH is back. |
-| Laptop without work for 30 minutes | It becomes an ordinary laptop again: its agent stops, and the model is unloaded if a chat had loaded it and neither the laptop's own DSH nor OpenCode is running. A reminder or other background work keeps it on. The next task starts everything again, which takes 30 to 60 seconds. Set `idle` in the laptop's plugin settings to change this. |
-| Laptop woken over the network, and nobody at it | It stays awake while its agent, its own DSH or OpenCode runs. Windows alone would send it back to sleep after two minutes, even in the middle of work, so `bin\stay-awake.ps1` switches that off meanwhile, on mains power. Afterwards it falls asleep as it normally would. |
+| Laptop without work for 30 minutes | It becomes an ordinary laptop again: DSH stops, and the model is unloaded if a chat had loaded it and OpenCode is not running. A reminder, other background work, and anything you do in that DSH yourself keep it on. The next task starts everything again, which takes 30 to 60 seconds. Set `idle` in the laptop's plugin settings to change this. |
+| You start the laptop's DSH yourself | It stays on until you stop it, also when a chat had started it before. |
+| Laptop woken over the network, and nobody at it | It stays awake while DSH or OpenCode runs there. Windows alone would send it back to sleep after two minutes, even in the middle of work, so `bin\stay-awake.ps1` switches that off meanwhile, on mains power. Afterwards it falls asleep as it normally would. |
 | You send the laptop a picture | It is put in the chat's folder. The laptop reads its text in seconds, or looks at it itself, which takes about half a minute. |
 | You send a document, such as a PDF or a table | It stays with the chat and opens there with a tap. Whoever you ask gets it, up to 25 MB. If you ask the other device about it later, it gets it then. |
 | You send a voice message | The desktop writes down what it says, which takes a few seconds, and the agents get the words. They also appear under the recording in the chat. The app converts recordings of up to two minutes itself. |
 | You ask for a reminder | It appears in the chat it was set in, and is deleted with it. For more than an hour ahead ask the desktop, because the laptop does not stay on that long. |
-| The desktop's answer names a file, for example a script it has changed | The laptop gets it with your next message, in the subfolder `from-desktop` of the chat's folder, up to 10 MB. "@laptop run the new version" just works. |
-| Research on the laptop | It searches the web, reads pages, and has a browser for pages that need scripts, also with nobody signed in. Without a search key, searching stops after about six searches in a row. |
+| The desktop's answer names a file or a project folder it has worked in | The laptop gets it with your next message, in the subfolder `from-desktop` of the chat's folder, up to 10 MB. A project comes in its current state each time it has changed, without rebuildable folders and without keys. "@laptop try it" just works. |
+| Research on the laptop | It uses the same tools as the desktop: DuckDuckGo in an invisible Chrome, Exa as the fallback, and a browser for pages that need scripts, also with nobody signed in. `llm-control\laptop\share-exa-key.ps1` gives it the desktop's Exa key. |
 | An agent sends or hands over files | They can be opened in the chat, as they were at that moment, even while the laptop is off. For answers, that covers files the agent made and names, and on the desktop also what it presents. A picture that only the chat needs is made in the temporary folder, so nothing is left behind. |
 | No model loaded on the desktop | A chat message to the desktop starts Muse Glimmer. A laptop result waits instead of loading a model. |
-| The desktop agent needs your permission, for example to delete a file | The chat shows the exact command with Allow and Deny. Answering in DSH works too. |
+| An agent needs your permission, for example to delete a file | The chat shows who asks, why, and the exact command, with Allow and Deny. Answering in that device's DSH works too. Your phone gets a notification that opens the chat. |
 | The desktop agent asks you a question | It appears in the chat as a message, with its options as replies to tap. Any reply to the desktop is the answer. |
 | You ask one device about something you told the other | It hears the newest messages. If there was more, it knows how much is missing and looks it up in a file with the whole chat. |
 | A chat gets longer than a model's memory | The harness sums up the older part and goes on, on the laptop within two minutes. |
@@ -59,13 +61,13 @@ Subagents do not get these tools. In the DSH page each call is one row, such as 
 
 | | Desktop | Laptop |
 | --- | --- | --- |
-| Plugin settings | `agent-channel\desktop-bridge.yml` → `~\.dsh\profiles\web\cordis.patch.yml` | `agent-channel\laptop\cordis.patch.yml` → `~\.dsh-bridge\profiles\bridge-laptop\` |
-| Laptop models | | `agent-channel\laptop\harness.cordis.patch.yml` → `~\.dsh-bridge\cordis.patch.yml` |
+| Plugin settings | `agent-channel\desktop-bridge.yml` → `~\.dsh\profiles\web\cordis.patch.yml` | `agent-channel\laptop\chat-agent.patch.yml` → `~\.dsh\chat-agent.patch.yml`, applied by `llm-control\phone-dsh.mjs` |
+| Models | `~\.dsh\cordis.patch.yml` | `llm-control\laptop\phone-dsh.patch.yml` → `llm-control\` |
 | The laptop agent's programs | | `C:\agent-tools`, with everything it holds in `installed.json`; source in `agent-channel\laptop\agent-tools` |
 | Chat history | `agent-channel\harness-data\` | `__LAPTOP_DATA__\harness-data\` |
 | A chat's files, deleted with the chat | `agent-channel\harness-data\files\<chat>\`: copies of what was sent and handed over | `chat-files\<chat>\`: sent there or made there |
 | Listener | `127.0.0.1:4100` | `127.0.0.1:4101` |
-| Started by | DSH | `bin\bridge-up.ps1`, task `HarnessBridgeLaptop` or `HarnessBridgeLaptopHeadless` |
+| Started by | DSH | `bin\bridge-up.ps1` or Desktop Controls; both use `llm-control\phone-services.ps1` and its task `PhoneDsh`, or `PhoneDshDesktop` with somebody signed in |
 
 The desktop opens one SSH connection to the laptop and reopens it when it drops. If the tailnet address does not answer it also tries the LAN address, but only while there is work, because even an attempt there can wake a sleeping laptop. The laptop never connects to the desktop. Deleting a chat removes the laptop's half completely, archives the desktop session if the app created it, and keeps the history in `harness-data\deleted\` for a week.
 
@@ -73,16 +75,16 @@ The desktop opens one SSH connection to the laptop and reopens it when it drops.
 
 - Both listeners are loopback only. The tailnet reaches the desktop one through Tailscale Serve, run as you and only while DSH runs.
 - The chat asks for the text in `ui.token`. Only a file `no-auth` next to it that contains `1` turns this login off. Leave it on, unless only your own devices are in the network. Requests from other websites are refused either way.
-- With `DSH_PERMISSION_MODE=danger-full-access`, as in step 6 of the playbook, the laptop's agent has full access to the laptop and asks nobody. Anything that can post in the chat can therefore act on the laptop. Leave the variable out if you do not want that.
+- With `DSH_PERMISSION_MODE=danger-full-access`, as in step 8 of the playbook, the laptop's agent has full access to the laptop. It asks only before it deletes something, and whoever can post in the chat can answer that, too. So they can act on the laptop. Leave the variable out if you do not want that.
 - The laptop cannot run commands on the desktop or speak as you. It can wake the desktop's agent only with the result of a task that agent gave it. Files it hands over stay inside the folder they were asked for. `tests/hostile.spec.ts` plays a laptop that tries.
-- What the laptop's agent answers is read by the desktop's agent. That one still asks you before it deletes anything.
+- What the laptop's agent answers is read by the desktop's agent. Both ask you before they delete anything.
 - DSH's phone address signs in by itself, so `llm-control\dsh-phone-proxy.mjs` accepts only requests from its own page. Links from other pages may open it.
 
 ## Laptop models
 
 Both can see pictures. Muse Glimmer's picture tower stays in system memory, because the GPU is full, and needs up to half a minute per picture. Qwen4's fits on the GPU and needs about two seconds. A smaller copy of the picture is faster: Muse Glimmer needs 13 seconds at 640 pixels and 6 at 448. Muse Glimmer runs on the official llama.cpp build in `strata\llama-b13735`, whose picture support is newer than the engine in `strata\extended-strata-moe` that Qwen4 needs. Loading takes 25 seconds from the disk, and 7 when Windows still has the file in memory. `laptop\install-laptop-tasks.ps1` sets all of this up and leaves thinking level, temperature and sampling as they are.
 
-Muse Glimmer runs with a context of 218,112 tokens, the most that stays entirely in the laptop's 12 GB of GPU memory. One step more spills into system memory, and at 245,760 it reads about four times slower. The number is set in `laptop\install-laptop-tasks.ps1` and `laptop\harness.cordis.patch.yml`, and for the phone page in `llm-control\laptop\phone-dsh.patch.yml`, `llm-control\laptop\phone-opencode.json` and `LAPTOP_CONTEXT` in `llm-control\phone-metrics.py`; keep them equal. After changing them: `deploy_bridge.py laptop --tasks` and `llm-control\laptop\deploy-laptop.ps1`, then restart the laptop's harness and model.
+Muse Glimmer runs with a context of 218,112 tokens, the most that stays entirely in the laptop's 12 GB of GPU memory. One step more spills into system memory, and at 245,760 it reads about four times slower. The number is set in `laptop\install-laptop-tasks.ps1`, `llm-control\laptop\phone-dsh.patch.yml`, `llm-control\laptop\phone-opencode.json` and `LAPTOP_CONTEXT` in `llm-control\phone-metrics.py`; keep them equal. After changing them: `deploy_bridge.py laptop --tasks` and `llm-control\laptop\deploy-laptop.ps1`, then restart the laptop's DSH and model.
 
 ## Changing it
 
@@ -99,6 +101,6 @@ python __HOME__\agent-channel\deploy_bridge.py both
 
 The tests include random but repeatable use with outages, stops and restarts; set `STRESS_COUNT=40` for a longer run after changing anything about delivery. `tsconfig.installed.json` checks the plugin against the installed DSH release, which can be older than the source tree. Run it before every deployment and after every DSH upgrade. `deploy_bridge.py app` publishes only the chat app, which is live at once. Deployment keeps one earlier plugin in `agent-channel\rollback`, which `--rollback` reinstalls, and restarts nothing: restart DSH from Desktop Controls, and the laptop with `bridge-down.ps1` (it starts again when needed).
 
-The laptop's own DSH and OpenCode are copies of the desktop's. `llm-control\laptop\sync-laptop.py` shows what differs, and copies it with `apply`. How all of this was built and tested, and how to add another device, is in [playbook/README.md](playbook/README.md).
+The laptop's DSH and OpenCode are copies of the desktop's, and the laptop's end of the chat is added to that DSH. `llm-control\laptop\sync-laptop.py` shows what differs, and copies it with `apply`. How all of this was built and tested, and how to add another device, is in [playbook/README.md](playbook/README.md).
 
 If something is wrong, look at `http://127.0.0.1:4100/api/state` first, then `llm-control\logs\dsh-web-*.err.log`.

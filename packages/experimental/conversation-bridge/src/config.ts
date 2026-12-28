@@ -95,6 +95,8 @@ export interface IdleConfig {
   readonly stopScript: string;
   /** Services the human runs by hand. While one of them answers, the model is left loaded for it. */
   readonly keepModelWhile?: readonly string[];
+  /** Stop only while this file exists. It says that a chat has started this harness, and not the human. */
+  readonly onlyWhile?: string;
 }
 
 export interface ServeConfig {
@@ -119,6 +121,8 @@ export interface Config {
   readonly desktopModel?: DesktopModelConfig;
   readonly modelControl?: ModelControlConfig;
   readonly idle?: IdleConfig;
+  /** Agent preset for the chats' sessions on this device, if not the harness's default. */
+  readonly preset?: string;
   readonly peer?: PeerConfig;
   /** Publish the chat on the tailnet for as long as this process runs. */
   readonly serve?: ServeConfig;
@@ -174,7 +178,8 @@ export const Config: z<Config> = z.object({
     timeoutMs: optional(positive()),
     pollIntervalMs: optional(positive()),
   }).default(absent),
-  idle: z.object({ minutes: positive(), stopScript: text(), keepModelWhile: z.array(text()).default([]) }).default(absent),
+  idle: z.object({ minutes: positive(), stopScript: text(), keepModelWhile: z.array(text()).default([]), onlyWhile: optional(text()) }).default(absent),
+  preset: optional(text()),
   peer: z.object({
     baseUrl: optional(text()),
     tokenFile: text(),
@@ -217,7 +222,7 @@ export function validateConfig(config: Config): void {
   }
   const { peer, modelControl: control, desktopModel } = config;
   for (const path of [
-    config.dataDir, config.defaultCwd, config.receivedFilesDir, config.groupUiDir, control?.scriptPath, config.idle?.stopScript, config.serve?.command,
+    config.dataDir, config.defaultCwd, config.receivedFilesDir, config.groupUiDir, control?.scriptPath, config.idle?.stopScript, config.idle?.onlyWhile, config.serve?.command,
     peer?.tokenFile, peer?.ssh?.command, peer?.ssh?.keyFile, peer?.ssh?.knownHostsFile,
     config.auth?.tokenFile, config.auth?.noAuthFile,
   ]) {
