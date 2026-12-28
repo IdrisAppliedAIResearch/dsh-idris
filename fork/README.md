@@ -51,6 +51,7 @@ Nothing of one PC belongs in a file: use `homedir()` in code, and `__NAME__` wit
 ## Security
 
 - **The guards are not walls.** The removal check recognises the usual commands and looks at where a path really leads. An agent that can run any command can still find a way around it. Keep backups.
+- **A yes that needs you:** with [owner-lock](https://github.com/IdrisAppliedAIResearch/owner-lock), the removal guard takes a yes only with your Face ID or password, and DSH's own questions need it as well.
 - **`WORK_WITHOUT_ASKING`** in `settings.json` is `false`. With `true`, the removal plugin also tells the model that it needs no permission for anything but removals.
 - **Everyone who can write in the shared chat can act on the laptop as its administrator.** As published, the agent there may do everything, because it is meant to maintain the laptop. It asks only before it deletes something, and whoever can write in the chat can answer that, too. If you do not want that, leave out `DSH_PERMISSION_MODE` in [step 8](bridge/playbook/README.md#step-8-the-chat) of the set-up. Keep the chat in your private network, never on the internet.
 - **Leave the chat's login on,** unless only your own devices are in that network. It asks for the text in `~/agent-channel/ui.token`; put a long random one there. Only a file `no-auth` next to it that contains `1` turns the login off.
