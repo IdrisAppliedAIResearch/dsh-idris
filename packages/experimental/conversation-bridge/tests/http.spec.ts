@@ -176,35 +176,15 @@ describe('chat app API', () => {
     expect((await send(desktop, 'GET', file)).raw).toHaveLength(4 * 1024 * 1024);
   });
 
-  it('runs a command only after approval, once, and never a denied one', async () => {
-    const pair = await makePair({ laptopConfig: { allowElevated: false } });
+  it('runs no commands, neither for a page nor for the other device', async () => {
+    const pair = await makePair();
     let shell!: StubShell;
-    await pair.startLaptop([], async ctx => { await ctx.plugin(StubShell); shell = ctx.shell as StubShell; });
+    const laptop = await pair.startLaptop([], async ctx => { await ctx.plugin(StubShell); shell = ctx.shell as StubShell; });
     const desktop = await pair.startDesktop();
-    await until(async () => (await desktop.manager.presence()).laptop.state === 'online', 'online');
-    const create = async (tier: string) => ((await send(desktop, 'POST', '/api/commands', {
-      body: { conversation_id: 'chat', command: 'hostname', tier, shell: 'powershell' },
-    })).body.message as { id: string; status: string });
-    const decide = (id: string, verb: string) => send(desktop, 'POST', `/api/approvals/${id}/${verb}`, { body: { conversation_id: 'chat' } });
-
-    const command = await create('user');
-    expect(command.status).toBe('approval_pending');
+    const command = { command: 'hostname', tier: 'user', shell: 'powershell', timeout: 10, approval: 'approved' };
+    expect((await send(desktop, 'POST', '/api/commands', { body: { conversation_id: 'chat', ...command } })).status).toBe(404);
+    const wire = { id: 'c', conversation_id: 'chat', sender: 'desktop', kind: 'command', text: '', command };
+    expect((await send(laptop, 'POST', '/v1/commands', { headers: { 'X-Agent-Token': 'secret' }, body: wire })).status).toBe(404);
     expect(shell.commands).toEqual([]);
-    await decide(command.id, 'approve');
-    await decide(command.id, 'approve');
-    await until(() => desktop.manager.messageById(command.id)?.status === 'completed', 'result');
-    expect(shell.commands).toEqual(['hostname']);
-    // Tapping again when it is done changes nothing.
-    await decide(command.id, 'approve');
-    expect(desktop.manager.messageById(command.id)?.status).toBe('completed');
-
-    const denied = await create('user');
-    await decide(denied.id, 'deny');
-    expect((await decide(denied.id, 'approve')).status).toBe(500);
-    const elevated = await create('elevated');
-    await decide(elevated.id, 'approve');
-    await until(() => desktop.manager.messageById(elevated.id)?.status === 'failed', 'refusal');
-    expect(desktop.manager.messageById(elevated.id)?.result?.error).toContain('deployment authorization');
-    expect(shell.commands).toEqual(['hostname']);
   });
 });

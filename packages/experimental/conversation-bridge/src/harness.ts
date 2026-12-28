@@ -200,7 +200,7 @@ export async function toUserMessage(
     const extension = message.mime?.split('/').at(-1) ?? 'audio';
     const attachment = await admitEncodedFile(attachments, { data: message.dataBase64, name: `${message.id}.${extension}` });
     content.push({ type: 'file', attachment });
-  } else if (!['text', 'result', 'image', 'audio'].includes(message.kind)) {
+  } else if (!['text', 'image', 'audio'].includes(message.kind)) {
     throw new Error(`message kind ${message.kind} is not model-input compatible`);
   }
   const source: UserMessage['source'] = message.sender === 'human' && role === 'prompt'

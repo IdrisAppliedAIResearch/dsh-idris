@@ -39,13 +39,8 @@ describe('ConversationRouter', () => {
     expect(router.openTurns()).toEqual([]);
   });
 
-  it('never puts commands or internal records in a context queue', () => {
+  it('never puts internal records in a context queue', () => {
     const router = new ConversationRouter();
-    const command = router.createCommand({
-      conversationId: 'chat', sender: 'desktop', text: '',
-      command: { command: 'whoami', tier: 'user', shell: 'powershell', timeout: 10, approval: 'pending' },
-    });
-    router.addPending('laptop', command);
     router.addPending('laptop', router.add({ ...human, text: 'x', channel: 'internal' }));
     expect(router.pending('laptop')).toEqual([]);
   });
@@ -72,6 +67,14 @@ describe('JsonRouterStore', () => {
     expect(router.pending('laptop').map(item => item.id)).toEqual(['old']);
     expect(router.turns()).toEqual([]);
     expect(router.add({ ...human, text: 'next' }).sequence).toBe(5);
+  });
+
+  it('leaves out the commands that an earlier version could store', async () => {
+    const file = join(await directory(), 'chat.json');
+    const message = { id: 'old', sequence: 1, conversationId: 'chat', sender: 'human', kind: 'text', text: 'hi', rawText: 'hi', createdAt: '2026-01-01T00:00:00Z', audience: 'both' };
+    const command = { ...message, id: 'command', sequence: 2, sender: 'desktop', kind: 'command', channel: 'command', command: { command: 'hostname', approval: 'approved' } };
+    await writeFile(file, JSON.stringify({ messages: [message, command], pending: { desktop: [], laptop: [] }, responded: { desktop: [], laptop: ['command'] } }));
+    expect((await new JsonRouterStore(file).load())!.messages!.map(item => item.id)).toEqual(['old']);
   });
 
   it('writes the newest state after a burst of changes', async () => {

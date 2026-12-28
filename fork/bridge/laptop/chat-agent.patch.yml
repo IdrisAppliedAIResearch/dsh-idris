@@ -19,7 +19,6 @@
         receivedFilesDir: __LAPTOP_HOME__\chat-files
         host: 127.0.0.1
         port: 4101
-        allowElevated: true
         # Any healthy route is used as it is. With none, the script starts the default.
         modelControl:
           scriptPath: '__LAPTOP_HOME__\bin\switch-local-model.ps1'

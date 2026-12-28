@@ -660,27 +660,6 @@ describe('smaller ones', () => {
     await settled(desktop);
     expect(desktop.manager.notice('chat')).toBeUndefined();
   });
-
-  it('an approved command runs once, however often the button is tapped', async () => {
-    const pair = await makePair();
-    let shell!: StubShell;
-    const finish: Array<() => void> = [];
-    await pair.startLaptop([], async ctx => {
-      await ctx.plugin(StubShell);
-      shell = ctx.shell as StubShell;
-      shell.onRun = () => new Promise(resolve => { finish.push(() => { resolve({ exitCode: 0 }); }); });
-    });
-    const desktop = await pair.startDesktop();
-    await linkIs(desktop, 'online');
-    const { id } = desktop.manager.createCommand('chat', { command: 'Restart-Service x', tier: 'user', shell: 'powershell' });
-    const taps = [desktop.manager.approveCommand('chat', id).catch(() => undefined)];
-    await until(() => finish.length === 1, 'it runs');
-    taps.push(desktop.manager.approveCommand('chat', id).catch(() => undefined));
-    await pause(100);
-    for (const done of finish) done();
-    await Promise.all(taps);
-    expect(shell.commands).toEqual(['Restart-Service x']);
-  });
 });
 
 it('never reports a task as finished without its answer', async () => {

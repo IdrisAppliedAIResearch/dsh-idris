@@ -38,7 +38,7 @@ import {
 } from './remote.ts';
 import {
   ConversationRouter, isOpen, otherDevice, parseAudience, DEVICES, PREPARING_MODEL,
-  type Attachment, type BridgeMessage, type CommandDetails, type CommandResult, type CommandTier, type Device, type MessageKind, type SentFiles,
+  type Attachment, type BridgeMessage, type Device, type MessageKind, type SentFiles,
   type TurnRecord,
 } from './router.ts';
 import { isRecord, JsonFile, JsonRouterStore, moveFile, readJson } from './store.ts';
@@ -78,14 +78,6 @@ export interface CreateConversationInput {
   readonly cwd?: string;
   /** For tests and scripts: notifiers do not follow this chat. */
   readonly quiet?: boolean;
-}
-
-export interface CommandRequestInput {
-  readonly id?: string;
-  readonly command: string;
-  readonly tier: CommandTier;
-  readonly shell: 'powershell' | 'cmd';
-  readonly timeout?: number;
 }
 
 export interface LaptopReport {
@@ -242,8 +234,6 @@ export class BridgeManager {
   /** When the laptop last answered. The link's own state starts over whenever it changes. */
   private laptopSeenAt: number | undefined;
   private readonly startedAt = Date.now();
-  /** Approved commands that were begun, so that a second tap does not run them again. */
-  private readonly begun = new Set<string>();
   private readonly lostNotified = new Set<string>();
   private readonly missing = new Map<string, number>();
   private readonly notifying = new Set<string>();
@@ -1145,61 +1135,6 @@ export class BridgeManager {
     this.touch();
   }
 
-  // ---- approval-gated commands ----
-
-  createCommand(id: string, input: CommandRequestInput): BridgeMessage {
-    const message = this.require(id).router.createCommand({
-      ...(input.id === undefined ? {} : { id: input.id }),
-      conversationId: id,
-      sender: 'desktop',
-      text: '',
-      command: { command: input.command, tier: input.tier, shell: input.shell, timeout: input.timeout ?? 120, approval: 'pending' },
-    });
-    this.touch();
-    return message;
-  }
-
-  async approveCommand(id: string, messageId: string): Promise<BridgeMessage> {
-    const { router } = this.require(id);
-    const message = router.approveCommand(messageId);
-    if (!router.hasResponded('laptop', messageId)) {
-      if (this.client === undefined) throw new Error('command peer is not configured');
-      await this.client.command(message);
-      router.markResponded('laptop', messageId);
-    }
-    this.touch();
-    return message;
-  }
-
-  denyCommand(id: string, messageId: string): BridgeMessage {
-    const message = this.require(id).router.denyCommand(messageId);
-    this.touch();
-    return message;
-  }
-
-  /** Run one approved command from the administrator, once. */
-  async executeCommand(wire: WireMessage): Promise<BridgeMessage> {
-    if (wire.sender !== 'desktop' || this.config.device !== 'laptop') throw new Error('command sender does not match the admin peer');
-    if (wire.command?.approval !== 'approved') throw new Error('command is not approved');
-    const managed = this.require(wire.conversation_id);
-    const { router } = managed;
-    const resultId = `result-${wire.id}`;
-    const known = router.message(resultId);
-    if (known !== undefined) return known;
-    if (this.begun.has(wire.id)) throw new RequestError(409, 'this command is already running');
-    this.begun.add(wire.id);
-    const message = router.recordCommand({ ...this.fromWire(wire), command: wire.command, status: 'pending' });
-    const result = await this.runShell(managed, message.command!);
-    router.completeCommand(wire.id, result);
-    const text = [result.stdout, result.stderr, result.error].filter(Boolean).join('\n') || JSON.stringify(result);
-    const answer = router.add({
-      id: resultId, conversationId: wire.conversation_id, sender: 'laptop', kind: 'result', text, channel: 'command', replyTo: wire.id, result,
-    });
-    router.addPending('desktop', answer);
-    this.touch();
-    return answer;
-  }
-
   // ---- turns on this device ----
 
   private requestTurn(
@@ -1519,10 +1454,8 @@ export class BridgeManager {
     const managed = this.conversations.get(wire.conversation_id);
     if (managed === undefined) return undefined;
     const { router } = managed;
-    const answersCommand = wire.kind === 'result' && wire.reply_to !== undefined && router.message(wire.reply_to)?.kind === 'command';
-    // The laptop may never originate commands, human messages, or unclassified output.
-    if (wire.sender !== 'laptop' || wire.command !== undefined || wire.kind === 'command'
-      || !(wire.channel === 'peer' || wire.channel === 'settlement' || answersCommand)) {
+    // The laptop may never speak as somebody else, or send anything but messages and answers.
+    if (wire.sender !== 'laptop' || !(wire.channel === 'peer' || wire.channel === 'settlement')) {
       this.ctx.logger.warn(`rejected unsafe laptop message ${wire.id}`);
       return undefined;
     }
@@ -1535,7 +1468,6 @@ export class BridgeManager {
         kept: join(this.filesFolder(managed.config.id), 'from-laptop', wire.id), remote: handover.folder,
       } }),
     });
-    if (answersCommand) router.completeCommand(wire.reply_to!, wire.result ?? { stdout: wire.text, stderr: '', exitCode: 0 });
     // A result the desktop agent is waiting for arrives through its own notice instead.
     const asked = wire.channel === 'settlement' && wire.reply_to !== undefined ? router.turn(wire.reply_to, 'laptop') : undefined;
     if (asked?.notify !== true) router.addPending('desktop', message);
@@ -1955,31 +1887,7 @@ export class BridgeManager {
       ...(wire.data_base64 === undefined ? {} : { dataBase64: wire.data_base64 }),
       ...(wire.heard === undefined ? {} : { heard: wire.heard }),
       ...(wire.reply_to === undefined ? {} : { replyTo: wire.reply_to }),
-      ...(wire.result === undefined ? {} : { result: wire.result }),
     };
-  }
-
-  private async runShell(managed: Managed, details: CommandDetails): Promise<CommandResult> {
-    const failed = (error: string): CommandResult => ({ stdout: '', stderr: '', exitCode: null, error });
-    if ((details.tier === 'elevated' || details.tier === 'destructive') && this.config.allowElevated !== true) {
-      return failed('elevated commands require deployment authorization');
-    }
-    const shell = this.ctx.get('shell');
-    if (shell === undefined) return failed('harness shell is unavailable');
-    try {
-      const execution = await shell.execute(shell.resolve({
-        command: details.command, timeoutMs: details.timeout * 1_000, workdir: managed.config.cwd,
-      }));
-      const result = await execution.result();
-      return {
-        stdout: result.stdout.text,
-        stderr: result.stderr.text,
-        exitCode: result.exitCode,
-        ...(result.timedOut ? { error: 'command timed out' } : {}),
-      };
-    } catch (error: unknown) {
-      return failed(errorText(error));
-    }
   }
 
   private bySession(sessionId: string): Managed | undefined {

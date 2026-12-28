@@ -6,7 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import type { Config } from './config.ts';
 import { RequestError } from './errors.ts';
 import { listFiles, MAX_HANDOVER_BYTES, readFileStream } from './files.ts';
-import type { BridgeManager, CommandRequestInput, HumanInput } from './manager.ts';
+import type { BridgeManager, HumanInput } from './manager.ts';
 import { isTurnDelivery, isWireMessage, PROTOCOL, type SyncRequest } from './remote.ts';
 import type { BridgeMessage, Device, TurnRecord } from './router.ts';
 import { isRecord } from './store.ts';
@@ -54,9 +54,7 @@ function publicMessage(message: BridgeMessage): JsonObject {
       audience: message.audience,
       ...(message.channel === undefined ? {} : { channel: message.channel }),
       ...(message.replyTo === undefined ? {} : { reply_to: message.replyTo }),
-      ...(message.command === undefined ? {} : { ...message.command }),
     },
-    ...(message.result === undefined ? {} : { result: message.result }),
     files: message.files?.names ?? [],
     attachments: (message.files?.items ?? []).map((item, index) => ({ ...item, url: `/api/files/${message.id}/${index}` })),
     choices: message.choices ?? [],
@@ -122,22 +120,6 @@ function humanInput(body: JsonObject): HumanInput {
     ...(typeof body.mime === 'string' ? { mime: body.mime } : {}),
     ...(media ? { dataBase64: body.data_base64 as string } : {}),
     ...(typeof body.reply_to === 'string' ? { replyTo: body.reply_to } : {}),
-  };
-}
-
-function commandInput(body: JsonObject): CommandRequestInput {
-  if (typeof body.command !== 'string' || body.command.trim() === '') throw new RequestError(400, 'command is required');
-  if (body.tier !== 'read' && body.tier !== 'user' && body.tier !== 'elevated' && body.tier !== 'destructive') {
-    throw new RequestError(400, 'invalid command tier');
-  }
-  if (body.shell !== 'powershell' && body.shell !== 'cmd') throw new RequestError(400, 'invalid command shell');
-  const timeout = body.timeout ?? 120;
-  if (typeof timeout !== 'number' || !Number.isFinite(timeout) || timeout <= 0 || timeout > 600) {
-    throw new RequestError(400, 'invalid command timeout');
-  }
-  return {
-    ...(typeof body.id === 'string' ? { id: body.id } : {}),
-    command: body.command, tier: body.tier, shell: body.shell, timeout,
   };
 }
 
@@ -281,20 +263,6 @@ export class BridgeHttpServer {
       }],
       ['POST', /^\/api\/laptop\/wake$/, async () => { manager.wakeLaptop(); return {}; }],
       ['POST', /^\/api\/laptop\/release$/, async () => { await manager.releaseLaptop(); return {}; }],
-      ['POST', /^\/api\/commands$/, async (_match, request) => {
-        const body = await this.body(request);
-        if (typeof body.conversation_id !== 'string') throw new RequestError(400, 'conversation_id is required');
-        return { message: publicMessage(manager.createCommand(body.conversation_id, commandInput(body))) };
-      }],
-      ['POST', new RegExp(`^/api/approvals/${conversation}/(approve|deny)$`), async (match, request) => {
-        const body = await this.body(request);
-        if (typeof body.conversation_id !== 'string') throw new RequestError(400, 'conversation_id is required');
-        return {
-          message: publicMessage(id(match, 2) === 'approve'
-            ? await manager.approveCommand(body.conversation_id, id(match))
-            : manager.denyCommand(body.conversation_id, id(match))),
-        };
-      }],
       ['GET', new RegExp(`^/api/media/${conversation}$`), async (match, _request, _url, response) => {
         const message = manager.messageById(id(match));
         if (message?.dataBase64 === undefined || message.mime === undefined) throw new RequestError(404, 'media not found');
@@ -380,18 +348,6 @@ export class BridgeHttpServer {
       }],
       ['POST', /^\/v1\/prepare$/, async () => { manager.prepareModel(); return {}; }],
       ['POST', /^\/v1\/release$/, async () => { await manager.releaseModel(); return {}; }],
-      ['POST', /^\/v1\/commands$/, async (_match, request) => {
-        const body = await this.body(request);
-        if (!isWireMessage(body) || body.kind !== 'command') throw new RequestError(400, 'invalid command');
-        const { conversation_id, sender, command, text } = body;
-        const details = commandInput({ command: command?.command, tier: command?.tier, shell: command?.shell, timeout: command?.timeout });
-        if (command?.approval !== 'approved') throw new RequestError(400, 'command is not approved');
-        const result = await manager.executeCommand({
-          id: body.id, conversation_id, sender, kind: 'command', text,
-          command: { command: details.command, tier: details.tier, shell: details.shell, timeout: details.timeout ?? 120, approval: 'approved' },
-        });
-        return { message: publicMessage(result) };
-      }],
     ];
   }
 

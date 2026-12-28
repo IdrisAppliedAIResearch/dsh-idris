@@ -132,6 +132,8 @@ export class JsonRouterStore extends JsonFile<RouterState> {
   async load(): Promise<Partial<RouterState> | undefined> {
     const value = await readJson(this.filePath);
     if (value === undefined) return undefined;
+    // Until 2026-12-28 a chat could also hold commands to run, without a proof of who had approved them.
+    if (isRecord(value) && Array.isArray(value.messages)) value.messages = value.messages.filter(item => !isRecord(item) || item.channel !== 'command');
     if (!isState(value)) throw new Error(`invalid conversation bridge state: ${this.filePath}`);
     return value;
   }

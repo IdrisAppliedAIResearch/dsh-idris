@@ -2,7 +2,7 @@
 
 import { isAbsolute } from 'node:path';
 import type {
-  Attachment, Audience, BridgeMessage, CommandDetails, CommandResult, Device, MessageChannel, MessageKind, TurnRecord,
+  Attachment, Audience, BridgeMessage, Device, MessageChannel, MessageKind, TurnRecord,
 } from './router.ts';
 import { MESSAGE_CHANNELS } from './router.ts';
 import type { ModelStatus } from './model.ts';
@@ -27,8 +27,6 @@ export interface WireMessage {
   /** What a recording says. */
   readonly heard?: string;
   readonly reply_to?: string;
-  readonly command?: CommandDetails;
-  readonly result?: CommandResult;
   /** Files the laptop agent hands over with its answer; read it with {@link handoverFrom}. */
   readonly files?: unknown;
 }
@@ -132,12 +130,10 @@ export function toWire(message: BridgeMessage): WireMessage {
     // Whoever has the words needs no recording.
     ...(message.heard !== undefined ? { heard: message.heard } : message.dataBase64 === undefined ? {} : { data_base64: message.dataBase64 }),
     ...(message.replyTo === undefined ? {} : { reply_to: message.replyTo }),
-    ...(message.command === undefined ? {} : { command: message.command }),
-    ...(message.result === undefined ? {} : { result: message.result }),
   };
 }
 
-const KINDS: ReadonlySet<string> = new Set<MessageKind>(['text', 'image', 'audio', 'status', 'result', 'command']);
+const KINDS: ReadonlySet<string> = new Set<MessageKind>(['text', 'image', 'audio', 'status']);
 
 export function isWireMessage(value: unknown): value is WireMessage {
   return isRecord(value)
@@ -157,7 +153,7 @@ export function isTurnDelivery(value: unknown): value is TurnDelivery {
     && typeof value.conversation.id === 'string' && /^[A-Za-z0-9._-]+$/.test(value.conversation.id)
     && typeof value.conversation.sessionId === 'string' && /^[A-Za-z0-9._-]+$/.test(value.conversation.sessionId)
     && typeof value.conversation.title === 'string'
-    && isWireMessage(value.message) && value.message.kind !== 'command'
+    && isWireMessage(value.message)
     && Array.isArray(value.context) && value.context.every(isWireMessage)
     && (value.mode === 'turn' || value.mode === 'steer')
     && (value.origin === 'human' || value.origin === 'desktop')
@@ -250,10 +246,6 @@ export class PeerClient {
   /** Stop all work and unload the model. */
   async release(): Promise<void> {
     await this.request('POST', '/v1/release', {}, 180_000);
-  }
-
-  async command(message: BridgeMessage): Promise<void> {
-    await this.request('POST', '/v1/commands', toWire(message), ((message.command?.timeout ?? 120) + 30) * 1_000);
   }
 
   private async request(method: string, path: string, body: unknown, timeoutMs: number): Promise<unknown> {

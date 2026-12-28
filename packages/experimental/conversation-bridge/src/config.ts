@@ -114,7 +114,6 @@ export interface Config {
   readonly dataDir: string;
   readonly host: string;
   readonly port: number;
-  readonly allowElevated?: boolean;
   readonly conversations: ConversationConfig[];
   /** Working directory for sessions this device creates. */
   readonly defaultCwd?: string;
@@ -161,7 +160,6 @@ export const Config: z<Config> = z.object({
   dataDir: text(),
   host: text(),
   port: z.number().step(1).min(0).max(65535),
-  allowElevated: z.boolean().default(false),
   conversations: z.array(conversationSchema).default([]),
   defaultCwd: optional(text()),
   receivedFilesDir: optional(text()),

@@ -4,26 +4,9 @@ export const DEVICES = ['desktop', 'laptop'] as const;
 export type Device = (typeof DEVICES)[number];
 /** Who a message is for. `human` is an agent writing to the person: no device owes it an answer. */
 export type Audience = Device | 'both' | 'human';
-export type MessageKind = 'text' | 'image' | 'audio' | 'status' | 'result' | 'command';
-export const MESSAGE_CHANNELS = ['human', 'peer', 'settlement', 'internal', 'command'] as const;
+export type MessageKind = 'text' | 'image' | 'audio' | 'status';
+export const MESSAGE_CHANNELS = ['human', 'peer', 'settlement', 'internal'] as const;
 export type MessageChannel = (typeof MESSAGE_CHANNELS)[number];
-export type CommandTier = 'read' | 'user' | 'elevated' | 'destructive';
-
-export interface CommandDetails {
-  readonly command: string;
-  readonly tier: CommandTier;
-  readonly shell: 'powershell' | 'cmd';
-  readonly timeout: number;
-  readonly approval: 'pending' | 'approved' | 'denied';
-}
-
-export interface CommandResult {
-  readonly stdout: string;
-  readonly stderr: string;
-  readonly exitCode: number | null;
-  readonly error?: string;
-}
-
 export interface BridgeMessage {
   readonly id: string;
   readonly sequence: number;
@@ -42,8 +25,6 @@ export interface BridgeMessage {
   readonly heard?: string;
   readonly replyTo?: string;
   readonly status?: 'approval_pending' | 'pending' | 'approved' | 'denied' | 'completed' | 'failed' | 'received' | 'delivered';
-  readonly command?: CommandDetails;
-  readonly result?: CommandResult;
   readonly files?: SentFiles;
   /** Replies the person can tap, when the message is a question with fixed options. */
   readonly choices?: readonly string[];
@@ -132,7 +113,7 @@ export interface RouterState {
   readonly messages: BridgeMessage[];
   /** Context each device has not been given yet. On the laptop, `desktop` is the outgoing queue. */
   readonly pending: Record<Device, BridgeMessage[]>;
-  /** Legacy completion ids, still used to deduplicate approved commands. */
+  /** Not used any more. Kept so that an earlier version can still read the file. */
   readonly responded: Record<Device, string[]>;
   readonly turns: TurnRecord[];
 }
@@ -149,9 +130,7 @@ export interface MessageInput {
   readonly heard?: string;
   readonly replyTo?: string;
   readonly createdAt?: string;
-  readonly command?: CommandDetails;
   readonly status?: BridgeMessage['status'];
-  readonly result?: CommandResult;
   readonly channel?: MessageChannel;
   readonly audience?: Audience;
   readonly files?: SentFiles;
@@ -206,10 +185,10 @@ export class ConversationRouter {
       responded: { desktop: loaded.responded?.desktop ?? [], laptop: loaded.responded?.laptop ?? [] },
       turns: loaded.turns ?? [],
     };
-    // Command records travel only through the approval-gated path, never as context.
+    // Internal records are never context.
     for (const device of DEVICES) {
       this.state.pending[device] = this.state.pending[device]
-        .filter(message => message.kind !== 'command' && message.channel !== 'internal');
+        .filter(message => message.channel !== 'internal');
     }
     this.onChange = options.onChange ?? (() => undefined);
     this.nextId = options.id ?? (() => crypto.randomUUID());
@@ -236,9 +215,7 @@ export class ConversationRouter {
       ...(input.dataBase64 === undefined ? {} : { dataBase64: input.dataBase64 }),
       ...(input.heard === undefined ? {} : { heard: input.heard }),
       ...(input.replyTo === undefined ? {} : { replyTo: input.replyTo }),
-      ...(input.command === undefined ? {} : { command: input.command }),
       ...(input.status === undefined ? {} : { status: input.status }),
-      ...(input.result === undefined ? {} : { result: input.result }),
       ...(input.files === undefined ? {} : { files: input.files }),
       ...(input.choices === undefined || input.choices.length === 0 ? {} : { choices: input.choices }),
     };
@@ -251,7 +228,7 @@ export class ConversationRouter {
 
   /** Hold a record as context for a device's next turn, in the order of the chat even when it comes back late. */
   addPending(device: Device, message: BridgeMessage): void {
-    if (message.kind === 'command' || message.channel === 'internal') return;
+    if (message.channel === 'internal') return;
     const pending = this.state.pending[device];
     if (pending.some(item => item.id === message.id)) return;
     pending.splice(pending.findLastIndex(item => item.sequence <= message.sequence) + 1, 0, message);
@@ -319,49 +296,6 @@ export class ConversationRouter {
     return this.turns(device).filter(turn => isOpen(turn.state));
   }
 
-  // ---- approval-gated commands ----
-
-  /** Create an approval-pending command record without delivering it. */
-  createCommand(input: MessageInput & { readonly command: CommandDetails }): BridgeMessage {
-    return this.recordCommand({
-      ...input, status: 'approval_pending', command: { ...input.command, approval: 'pending' },
-    });
-  }
-
-  /** Record a command received from a peer without executing it here. */
-  recordCommand(input: MessageInput & { readonly command: CommandDetails }): BridgeMessage {
-    return this.add({ ...input, kind: 'command', channel: 'command', audience: input.audience ?? 'laptop' });
-  }
-
-  approveCommand(id: string): BridgeMessage {
-    const message = this.requireCommand(id);
-    if (message.status === 'denied') throw new Error('command was denied');
-    // A second tap must not reset one that is running or done.
-    if (message.command.approval === 'approved') return message;
-    return this.updateMessage(message, { status: 'pending', command: { ...message.command, approval: 'approved' } });
-  }
-
-  denyCommand(id: string): BridgeMessage {
-    const message = this.requireCommand(id);
-    return this.updateMessage(message, { status: 'denied', command: { ...message.command, approval: 'denied' } });
-  }
-
-  completeCommand(id: string, result: CommandResult): BridgeMessage {
-    const message = this.requireCommand(id);
-    if (message.status === 'completed' || message.status === 'failed') return message;
-    return this.updateMessage(message, { status: result.exitCode === 0 ? 'completed' : 'failed', result });
-  }
-
-  hasResponded(device: Device, id: string): boolean {
-    return this.state.responded[device].includes(id);
-  }
-
-  markResponded(device: Device, id: string): void {
-    if (this.hasResponded(device, id)) return;
-    this.state.responded[device].push(id);
-    this.commit();
-  }
-
   // ---- reads ----
 
   /** Add what a recording says, also for the agent that has yet to be told about it. */
@@ -389,12 +323,6 @@ export class ConversationRouter {
   /** Detached copy for tests and diagnostics. */
   snapshot(): RouterState {
     return structuredClone(this.state);
-  }
-
-  private requireCommand(id: string): BridgeMessage & { readonly command: CommandDetails } {
-    const message = this.find(id);
-    if (message?.kind !== 'command' || message.command === undefined) throw new Error('command request not found');
-    return message as BridgeMessage & { readonly command: CommandDetails };
   }
 
   /** Add files to a message that was stored before they were copied. */
