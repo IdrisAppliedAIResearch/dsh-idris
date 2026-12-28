@@ -1211,10 +1211,10 @@ export class BridgeManager {
   /** What this device's own agent is told of messages that were not for it. */
   private async ownContext(managed: Managed, messages: readonly BridgeMessage[]): Promise<BridgeMessage[]> {
     const path = join(this.filesFolder(managed.config.id), TRANSCRIPT);
-    // The laptop gets this file from the desktop, together with context that is already short enough.
-    if (this.config.device === 'laptop') return recentContext(messages, existsSync(path) ? path : undefined, MAX_CONTEXT_CHARS * 1.5).told;
-    const { told, cut } = recentContext(messages, path);
-    if (cut) await this.writeTranscript(managed);
+    // What the desktop sends to the laptop is already short enough, and it sends this file along if something is missing.
+    const laptop = this.config.device === 'laptop';
+    const { told, cut } = recentContext(messages, path, laptop ? MAX_CONTEXT_CHARS * 1.5 : MAX_CONTEXT_CHARS);
+    if (cut && !(laptop && existsSync(path))) await this.writeTranscript(managed);
     return told;
   }
 
@@ -1308,11 +1308,11 @@ export class BridgeManager {
    * The laptop's agent goes on by itself, for example because a background job ended. That is work like any other: the
    * desktop must not give it another chat's task meanwhile, the person can stop it, and it may not turn itself off.
    */
-  private openFollowUp({ config, router, lastOrigin }: Managed, turn: string, startedBy: string | undefined): string | undefined {
+  private openFollowUp({ binding, router, lastOrigin }: Managed, turn: string, startedBy: string | undefined): string | undefined {
     const { device } = this.config;
     if (device !== 'laptop') return undefined;
     const { origin, notify } = (startedBy === undefined ? undefined : router.turn(startedBy, device)) ?? lastOrigin;
-    const messageId = `${config.sessionId}.followup.${turn}`;
+    const messageId = `${binding.name}.followup.${turn}`;
     router.openTurn({ messageId, device, origin, notify, state: 'working', ...(startedBy === undefined ? {} : { follows: startedBy }) });
     this.touch();
     return messageId;
@@ -1327,7 +1327,7 @@ export class BridgeManager {
     if (settled.text !== '') {
       const asked = settled.messageIds.at(-1);
       const message = router.add({
-        id: `${config.sessionId}.settled.${settled.turn}${settled.part === undefined ? '' : `.${settled.part}`}`,
+        id: `${managed.binding.name}.settled.${settled.turn}${settled.part === undefined ? '' : `.${settled.part}`}`,
         conversationId: config.id,
         sender: device,
         text: settled.text,
@@ -1837,7 +1837,10 @@ export class BridgeManager {
       ...(presets === undefined ? {} : { presets }),
       ...(this.config.preset === undefined ? {} : { preset: this.config.preset }),
       attachments: this.ctx.attachments,
-      onCreated: agent => { void this.fileSession(agent, config); },
+      onCreated: agent => {
+        this.remember(managed);
+        void this.fileSession(agent, config);
+      },
       onStarted: ids => {
         for (const id of ids) router.updateTurn(id, device, { state: 'working', detail: '' });
         this.touch();
@@ -1861,6 +1864,18 @@ export class BridgeManager {
     });
     this.conversations.set(config.id, managed);
     return managed;
+  }
+
+  /**
+   * A session was made for this chat. If the person has deleted an earlier one
+   * in the harness, the agent is told what was said before, like one that joins late.
+   */
+  private remember({ router }: Managed): void {
+    const { device } = this.config;
+    for (const message of router.history()) {
+      // What still waits for an answer reaches the agent by itself.
+      if (!isOpen(router.turn(message.id, device)?.state ?? 'cancelled')) router.addPending(device, message);
+    }
   }
 
   /** List a session the chat app created next to the person's own, so they can continue it in the harness. */

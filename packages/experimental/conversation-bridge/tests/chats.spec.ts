@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts';
 import type { TurnRecord } from '../src/router.ts';
 import { JsonFile } from '../src/store.ts';
-import { listen, makePair, texts, type Bridge, until } from './support.ts';
+import { inputs, listen, makePair, texts, type Bridge, until } from './support.ts';
 
 const turnOf = (bridge: Bridge, device: 'desktop' | 'laptop' = 'laptop', id = 'chat'): TurnRecord | undefined =>
   bridge.manager.turns(id).filter(turn => turn.device === device).at(-1);
@@ -34,6 +34,36 @@ describe('keeping chats', () => {
     await desktop.stop();
     // The chat is also listed in the static configuration, which must not bring it back.
     expect((await pair.startDesktop()).manager.listConversations()).toEqual([]);
+  });
+
+  it('goes on with a chat whose sessions the person has deleted in the harness', async () => {
+    const pair = await makePair();
+    const [laptop, desktop] = [await pair.startLaptop([textResponse('noted')]), await pair.startDesktop([textResponse('nice name')])];
+    const { id, sessionId } = await desktop.manager.createConversation({ title: 'Dog' });
+    const ask = async (bridge: Bridge, text: string): Promise<void> => {
+      bridge.manager.sendHuman(id, { text });
+      await until(() => bridge.manager.turns(id).every(turn => turn.finishedAt !== undefined), text);
+    };
+    await ask(desktop, '@laptop my dog is called Bo');
+    await ask(desktop, '@desktop what do you think of the name?');
+    const laptopSession = laptop.manager.conversationConfig(id).sessionId;
+    // These harnesses keep sessions in memory only, so a restart loses them, while the chat is on the disk.
+    await Promise.all([laptop.stop(), desktop.stop()]);
+    const newLaptop = await pair.startLaptop([textResponse('Bo'), textResponse('Yes, Bo')]);
+    const newDesktop = await pair.startDesktop([textResponse('nice, as I said')]);
+    await ask(newDesktop, '@laptop what is my dog called?');
+    await ask(newDesktop, '@desktop and what did you think of it?');
+    const told = (from: string, text: string): string => `[Shared chat, for context only. From ${from}]\n${text}`;
+    const before = [told('the human', 'my dog is called Bo'), told('the laptop agent', 'noted'), told('the human', 'what do you think of the name?'), told('the desktop agent', 'nice name')];
+    expect(inputs(newLaptop.agent(laptopSession))).toEqual([...before, expect.stringMatching(/what is my dog called\?$/)]);
+    expect(inputs(newDesktop.agent(sessionId))).toEqual([
+      ...before, told('the human', 'what is my dog called?'), told('the laptop agent', 'Bo'), expect.stringMatching(/and what did you think of it\?$/),
+    ]);
+    // It is told only once: from here on the new session remembers by itself.
+    await ask(newDesktop, '@laptop sure?');
+    expect(inputs(newLaptop.agent(laptopSession)).filter(text => text.includes('my dog is called Bo'))).toHaveLength(1);
+    // Both sessions count their turns from 1 again, and still no answer is taken for an old one.
+    expect(texts(newDesktop, id).filter((_text, index) => index % 2 === 1)).toEqual(['noted', 'nice name', 'Bo', 'nice, as I said', 'Yes, Bo']);
   });
 
   it('brings a session that the person has archived in the harness back into its list when the chat goes on', async () => {

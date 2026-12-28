@@ -310,12 +310,22 @@ export class SessionBinding {
   /** The latest prompt came through the bridge, so harness continuations belong to the bridge too. */
   private bridged = false;
   private disposed = false;
+  private made = 0;
   private streamReportedAt = 0;
   /** The loaded local model, which answers bridge turns. */
   private route: ModelSelection | undefined;
   private readonly adopted = new Map<Agent, () => unknown>();
 
   constructor(private readonly registry: HarnessAgentRegistry, private readonly options: SessionBindingOptions) {}
+
+  /**
+   * The session's id, and when it was made. The person can delete it in the
+   * harness; the next one has the same id and counts its turns from 1 again.
+   */
+  get name(): string {
+    this.made = this.live()?.session.header.createdAt ?? this.made;
+    return `${this.options.sessionId}.${this.made.toString(36)}`;
+  }
 
   /** The bound agent, when its session is loaded. */
   live(): Agent | undefined {
