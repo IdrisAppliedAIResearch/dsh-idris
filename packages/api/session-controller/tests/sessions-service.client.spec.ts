@@ -9,7 +9,7 @@ import { RemoteStreamCarrierError } from '@deepseek-ai/dsh-api-gateway/client'
 import { SESSION_FORMAT_VERSION, SessionSeq } from '@deepseek-ai/dsh-session/types'
 import { ok, streamHandle, type RemoteMock } from '@deepseek-ai/dsh-remote-mock'
 import { createClientTest, webApp } from '@deepseek-ai/dsh-client-test-runtime/src/assembly/index.ts'
-import { ClientSessions, SessionCreateError, SessionForkError } from '../src/client/sessions/service.ts'
+import { ClientSessions, SessionCreateError, SessionDeleteError, SessionForkError } from '../src/client/sessions/service.ts'
 import { scopeOf } from '../src/client/scope.ts'
 import type {
   SessionAssistantStreamBaseline, SessionFollowFrame, SessionFollowRequest,
@@ -1048,6 +1048,40 @@ describe('fork', () => {
     expect(b.svc.binding(sid('child'))).toBeUndefined()
     expect(b.svc.retainInfo(sid('child')).getSnapshot().referenceCount).toBe(0)
     expect(b.mock.log.requests(FOLLOW)).toHaveLength(0)
+  })
+})
+
+describe('delete', () => {
+  it('delegates the deletion and passes the stop choice through', async ({ bench }) => {
+    const b = bench()
+    b.mock.remote.session.delete.mockResolvedValue(ok({ deleted: true }))
+
+    await b.svc.delete(sid('target'), { stopActivity: true })
+
+    expect(b.mock.remote.session.delete).toHaveBeenCalledExactlyOnceWith({ sessionId: 'target', stopActivity: true })
+  })
+
+  it('throws a structured SessionDeleteError, keeping the busy refusal\'s activity details', async ({ bench }) => {
+    const b = bench()
+    b.mock.remote.session.delete.mockResolvedValue(err(new RemoteError(
+      'session/delete-busy',
+      'session "target" still has running work',
+      { sessionId: sid('target'), activity: [{ kind: 'job', items: [{ id: 'job-1', label: 'backup' }] }] },
+    )))
+
+    let failure: unknown
+    try {
+      await b.svc.delete(sid('target'))
+    } catch (reason: unknown) {
+      failure = reason
+    }
+
+    expect(failure).toBeInstanceOf(SessionDeleteError)
+    const error = failure as SessionDeleteError
+    expect(error.rpcError.code).toBe('session/delete-busy')
+    const details = error.rpcError.details as { activity?: readonly unknown[] }
+    expect(details.activity).toEqual([{ kind: 'job', items: [{ id: 'job-1', label: 'backup' }] }])
+    expect(error.sessionId).toBe(sid('target'))
   })
 })
 

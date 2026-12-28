@@ -132,6 +132,11 @@ class TracePersistence extends SessionPersistence {
     TracePersistence.afterList?.()
     return Promise.resolve(result)
   }
+
+  // The traced engine never deletes; the seam method is a no-op here.
+  delete(): Promise<void> {
+    return Promise.resolve()
+  }
 }
 
 async function queryContext(): Promise<Context> {

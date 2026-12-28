@@ -15,12 +15,15 @@ import { LocaleRuntime } from '@deepseek-ai/dsh-client-locale/client'
 import { apply, inject } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { WorkspaceBrowserInjected, WorkspacePickerInjected } from '@deepseek-ai/dsh-client-ui-workspace/client'
 import {
-  type ArchiveSessionInjected, type ForkSessionInjected, menuOpenStateFactory, type PinSessionInjected,
-  type RenameSessionInjected, type RowToastInjected, type SessionArchiveConfirmInjected, type SessionRenameDialogInjected,
+  type ArchiveSessionInjected, type DeleteSessionInjected, type ForkSessionInjected, menuOpenStateFactory,
+  type PinSessionInjected,
+  type RenameSessionInjected, type RowToastInjected, type SessionArchiveConfirmInjected, type SessionDeleteConfirmInjected,
+  type SessionRenameDialogInjected,
   type SessionIdInjected, type WorkspaceViewStoreHandle,
 } from '../src/client/contract/slots.ts'
 import { WorkspaceBrowser } from '../src/client/rows/WorkspaceBrowser.tsx'
 import { ArchiveSessionMenuItem, ArchiveSessionRowButton, SessionArchiveConfirmDialog } from '../src/client/session-actions/ArchiveSession.tsx'
+import { DeleteSessionMenuItem, DeleteSessionRowButton, SessionDeleteConfirmDialog } from '../src/client/session-actions/DeleteSession.tsx'
 import { ForkSessionMenuItem } from '../src/client/session-actions/ForkSession.tsx'
 import { PinSessionMenuItem, PinSessionRowButton } from '../src/client/session-actions/PinSession.tsx'
 import { RenameSessionMenuItem, SessionRenameDialog } from '../src/client/session-actions/RenameSession.tsx'
@@ -150,6 +153,7 @@ async function bench() {
     subagentAddress: vi.fn(() => undefined),
     refreshProjections: vi.fn(() => Promise.resolve()),
     fork,
+    delete: vi.fn(async () => undefined),
   } as never)
   const pickDirectory = vi.fn(() => Promise.resolve({ ok: true as const, value: '/projects/picked' }))
   const directoryPicker = { pick: pickDirectory }
@@ -265,9 +269,9 @@ describe('ui-workspace apply', () => {
     await Promise.resolve()
     expect(after.slots.entries('conversation.hero.workspace')[0]!.component).toBe(WorkspacePicker)
     // The row actions follow the browser's own declaration, whenever it lands.
-    expect(after.slots.entries(MENU_ITEM)).toHaveLength(5)
-    expect(after.slots.entries(ROW_ACTION)).toHaveLength(2)
-    expect(after.slots.entries('shell.overlay')).toHaveLength(3)
+    expect(after.slots.entries(MENU_ITEM)).toHaveLength(6)
+    expect(after.slots.entries(ROW_ACTION)).toHaveLength(3)
+    expect(after.slots.entries('shell.overlay')).toHaveLength(4)
   })
 
   it('declares the two Session row lists and registers the shipped actions and overlay surfaces into them', async () => {
@@ -289,14 +293,17 @@ describe('ui-workspace apply', () => {
       ['fork', 300, ForkSessionMenuItem, 'workspace'],
       ['archive', 400, ArchiveSessionMenuItem, 'workspace'],
       ['session-id', 450, SessionIdMenuItem, 'workspace'],
+      ['delete', 500, DeleteSessionMenuItem, 'workspace'],
     ])
     expect(rows(ROW_ACTION)).toEqual([
       ['archive', 100, ArchiveSessionRowButton, 'workspace'],
       ['pin', 200, PinSessionRowButton, 'workspace'],
+      ['delete', 300, DeleteSessionRowButton, 'workspace'],
     ])
     expect(rows('shell.overlay')).toEqual([
       ['workspace.session-rename', undefined, SessionRenameDialog, 'workspace'],
       ['workspace.session-archive', undefined, SessionArchiveConfirmDialog, 'workspace'],
+      ['workspace.session-delete', undefined, SessionDeleteConfirmDialog, 'workspace'],
       ['workspace.row-toast', undefined, RowActionToast, undefined],
     ])
     // Only archive notice entries share the browser's viewing store.
@@ -307,7 +314,8 @@ describe('ui-workspace apply', () => {
     expect(rowToastEntry.store).toBeUndefined()
     expect(b.slots.entries('workspace.toast').map(row => row.options.key)).toEqual([
       'sessionIdCopied', 'sessionIdCopyFailed', 'pinFailed', 'unpinFailed', 'archivedNotOpenable',
-      'defaultWorkspaceFailed', 'shortcutForkFailed', 'createFailed', 'forkRequiresOpen', 'archived', 'stoppedAndArchived',
+      'defaultWorkspaceFailed', 'shortcutForkFailed', 'createFailed', 'forkRequiresOpen', 'archived',
+      'stoppedAndArchived', 'deleted', 'stoppedAndDeleted',
     ])
     for (const registration of b.slots.entries('workspace.toast')) {
       expect(registration.locale).toBe('workspace')
@@ -557,6 +565,72 @@ describe('ui-workspace apply', () => {
     } finally {
       warn.mockRestore()
     }
+  })
+
+  it('deletes through the navigation service and raises the deleted notice', async () => {
+    const b = await bench()
+    b.setSessions(sessionState([{ ...summary('gone', 2), displayTitle: 'Gone session' }]))
+    declare(b.slots, 'sidebar.workspaces', 'shell.overlay')
+    await b.ctx.plugin({ inject: [...inject], apply }).await()
+    const deleteSession = vi.spyOn(b.ctx.uiWorkspace, 'deleteSession').mockResolvedValue(undefined)
+    const row = faceOf(entry(b.slots, ROW_ACTION, 'delete')) as DeleteSessionInjected
+    const confirm = faceOf(entry(b.slots, 'shell.overlay', 'workspace.session-delete')) as SessionDeleteConfirmInjected
+    const toast = faceOf(entry(b.slots, 'shell.overlay', 'workspace.row-toast')) as RowToastInjected
+
+    // Deletion is irreversible: the action raises the confirmation first.
+    row.deleteSession(sid('gone'))
+    await vi.waitFor(() => {
+      expect(confirm.hooks.deleteRequest.getSnapshot()).toEqual({
+        sessionId: 'gone', displayTitle: 'Gone session',
+      })
+    })
+    expect(deleteSession).not.toHaveBeenCalled()
+
+    // Confirming deletes and raises the plain notice; the dialog settles the request.
+    await confirm.deleteStoredSession(sid('gone'))
+    expect(deleteSession).toHaveBeenCalledWith('gone')
+    expect(toast.hooks.toast.getSnapshot()).toEqual({ kind: 'deleted', sessionId: 'gone', seq: 1 })
+    confirm.settleSessionDelete()
+    expect(confirm.hooks.deleteRequest.getSnapshot()).toBeNull()
+  })
+
+  it('turns a busy delete refusal into the stop-and-delete confirmation, which deletes with stopActivity', async () => {
+    const b = await bench()
+    b.setSessions(sessionState([{ ...summary('busy', 3), displayTitle: 'Busy session' }]))
+    declare(b.slots, 'sidebar.workspaces', 'shell.overlay')
+    await b.ctx.plugin({ inject: [...inject], apply }).await()
+    const activity = [{ kind: 'job' as const, items: [{ id: 'bash-1', label: 'pnpm run build' }] }]
+    const refusal = Object.assign(new Error('session delete failed: session/delete-busy: session "busy" still has running work'), {
+      name: 'SessionDeleteError',
+      rpcError: new RemoteError('session/delete-busy', 'session "busy" still has running work', {
+        sessionId: sid('busy'), activity,
+      }),
+    })
+    const deleteSession = vi.spyOn(b.ctx.uiWorkspace, 'deleteSession')
+      .mockRejectedValueOnce(refusal)
+      .mockResolvedValueOnce(undefined)
+    const row = faceOf(entry(b.slots, ROW_ACTION, 'delete')) as DeleteSessionInjected
+    const confirm = faceOf(entry(b.slots, 'shell.overlay', 'workspace.session-delete')) as SessionDeleteConfirmInjected
+    const toast = faceOf(entry(b.slots, 'shell.overlay', 'workspace.row-toast')) as RowToastInjected
+
+    row.deleteSession(sid('busy'))
+    await vi.waitFor(() => {
+      expect(confirm.hooks.deleteRequest.getSnapshot()).toEqual({
+        sessionId: 'busy', displayTitle: 'Busy session',
+      })
+    })
+
+    // The plain delete is refused busy: the open confirmation gains the work.
+    await confirm.deleteStoredSession(sid('busy'))
+    expect(deleteSession).toHaveBeenCalledWith('busy')
+    expect(confirm.hooks.deleteRequest.getSnapshot()).toEqual({
+      sessionId: 'busy', displayTitle: 'Busy session', activity,
+    })
+
+    // Confirming the stop view deletes with stopActivity and raises the notice.
+    await confirm.stopAndDeleteSession(sid('busy'))
+    expect(deleteSession).toHaveBeenLastCalledWith('busy', { stopActivity: true })
+    expect(toast.hooks.toast.getSnapshot()).toEqual({ kind: 'stoppedAndDeleted', sessionId: 'busy', seq: 1 })
   })
 
   it('the notice share takes the notice down, undoes an archive, and shows the archived rows', async () => {
@@ -876,9 +950,9 @@ describe('ui-workspace apply', () => {
     declare(b.slots, 'sidebar.workspaces', 'conversation.hero.workspace', 'conversation.empty.workspace', 'shell.overlay')
     const fiber = b.ctx.plugin({ inject: [...inject], apply })
     await fiber.await()
-    expect(b.slots.entries(MENU_ITEM)).toHaveLength(5)
-    expect(b.slots.entries(ROW_ACTION)).toHaveLength(2)
-    expect(b.slots.entries('shell.overlay')).toHaveLength(3)
+    expect(b.slots.entries(MENU_ITEM)).toHaveLength(6)
+    expect(b.slots.entries(ROW_ACTION)).toHaveLength(3)
+    expect(b.slots.entries('shell.overlay')).toHaveLength(4)
     await fiber.dispose()
     expect(b.slots.entries('sidebar.workspaces')).toHaveLength(0)
     expect(b.slots.entries('conversation.hero.workspace')).toHaveLength(0)

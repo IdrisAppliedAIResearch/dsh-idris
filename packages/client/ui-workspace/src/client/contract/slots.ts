@@ -293,6 +293,8 @@ export type SessionRowActionProps<Injected extends object = object> =
 export type RowToast =
   | { kind: 'archived'; sessionId: SessionId }
   | { kind: 'stoppedAndArchived'; sessionId: SessionId }
+  | { kind: 'deleted'; sessionId: SessionId }
+  | { kind: 'stoppedAndDeleted'; sessionId: SessionId }
   | { kind: 'sessionIdCopied' }
   | { kind: 'sessionIdCopyFailed' }
   | { kind: 'pinFailed' }
@@ -385,6 +387,59 @@ export interface SessionArchiveConfirmInjected {
   stopAndArchiveSession: (sessionId: SessionId) => Promise<void>
 }
 
+/**
+ * Delete action share (menu row and hover button). The callback raises the
+ * confirmation dialog; the dialog's confirm and stop-and-delete hops live in
+ * the dialog share, and the notices a success raises in the toast registry.
+ */
+export interface DeleteSessionInjected {
+  /**
+   * Raise the delete confirmation for a Session. Deletion is irreversible,
+   * so the action always asks first; a busy Session's Host refusal then
+   * offers to stop its work before deleting.
+   */
+  deleteSession: (sessionId: SessionId) => void
+}
+
+/**
+ * A delete confirmation the delete action asked for: the Session's stored
+ * log and every generation of it will be removed. `activity` is filled in
+ * when the Host refused a plain delete as busy, so the dialog can offer to
+ * stop that work first.
+ */
+export interface SessionDeleteConfirmRequest {
+  /** Session to delete. */
+  sessionId: SessionId
+  /** The row's display title, named in the dialog. */
+  displayTitle: string
+  /** What the Host reported running, in family order, when a stop is offered. */
+  activity?: readonly SessionActivity[]
+}
+
+/**
+ * Delete dialog share: the pending confirmation, its settlement, and the two
+ * delete hops — a plain removal and the removal behind a stop.
+ */
+export interface SessionDeleteConfirmInjected {
+  hooks: {
+    /** The confirmation asked for, until the dialog consumes, cancels, or switches it. */
+    deleteRequest: HostObservable<SessionDeleteConfirmRequest | null>
+  }
+  /** Consume or cancel the pending confirmation. */
+  settleSessionDelete: () => void
+  /**
+   * Delete a quiet Session's stored log. A Host busy refusal switches the
+   * open confirmation into its stop-and-delete view and resolves as
+   * `busy`; any other failure rejects for the dialog to show.
+   */
+  deleteStoredSession: (sessionId: SessionId) => Promise<'deleted' | 'busy'>
+  /**
+   * Delete a Session after the Host stops its running work; resolves once
+   * the removal committed and raises the stopped-and-deleted notice.
+   */
+  stopAndDeleteSession: (sessionId: SessionId) => Promise<void>
+}
+
 /** Fork action share. */
 export interface ForkSessionInjected {
   /** Fork a Session at its last completed turn; the child arrives through the Host list. */
@@ -456,6 +511,13 @@ export type SessionArchiveConfirmProps =
   & PropsLocale<'workspace'>
   & Omit<SessionArchiveConfirmInjected, 'hooks'>
   & PropsHooks<SessionArchiveConfirmInjected['hooks']>
+
+/** Props of the delete-confirmation dialog entry in `shell.overlay`. */
+export type SessionDeleteConfirmProps =
+  PropsRuntime<'shell.overlay'>
+  & PropsLocale<'workspace'>
+  & Omit<SessionDeleteConfirmInjected, 'hooks'>
+  & PropsHooks<SessionDeleteConfirmInjected['hooks']>
 
 /** Props of the existing overlay's keyed notice dispatcher. */
 export type RowToastProps =

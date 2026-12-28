@@ -24,11 +24,15 @@ import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import type {
   MenuOpenState, RowToast, RowToastState, SessionArchiveConfirmInjected, SessionArchiveConfirmRequest,
+  SessionDeleteConfirmInjected, SessionDeleteConfirmRequest,
   SessionRenameDialogInjected, SessionRenameTarget,
 } from '../src/client/contract/slots.ts'
 import {
   ArchiveSessionMenuItem, ArchiveSessionRowButton, SessionArchiveConfirmDialog,
 } from '../src/client/session-actions/ArchiveSession.tsx'
+import {
+  DeleteSessionMenuItem, DeleteSessionRowButton, SessionDeleteConfirmDialog,
+} from '../src/client/session-actions/DeleteSession.tsx'
 import { ForkSessionMenuItem } from '../src/client/session-actions/ForkSession.tsx'
 import { PinSessionMenuItem, PinSessionRowButton } from '../src/client/session-actions/PinSession.tsx'
 import { RenameSessionMenuItem, SessionRenameDialog } from '../src/client/session-actions/RenameSession.tsx'
@@ -224,6 +228,28 @@ describe('archive action', () => {
     fireEvent.click(screen.getByRole('button', { name: '取消归档' }))
     expect(archive.unarchiveSession).toHaveBeenCalledWith(sid('one'))
     expect(archive.archiveSession).toHaveBeenCalledOnce()
+  })
+})
+
+describe('delete action', () => {
+  it('menu row closes the menu, raises the confirmation, and takes the destructive styling', () => {
+    const { state, setMenuOpen } = openMenu()
+    const deleteSession = vi.fn()
+    render(<DeleteSessionMenuItem {...menuRow(state)} deleteSession={deleteSession} />)
+    const row = screen.getByRole('menuitem', { name: '删除会话' })
+    // Deletion is irreversible: the row takes the danger treatment.
+    expect(row.className).toMatch(/danger/)
+    fireEvent.click(row)
+    expect(deleteSession).toHaveBeenCalledWith(sid('one'))
+    expect(setMenuOpen).toHaveBeenCalledWith(false)
+    expect(callOrder(setMenuOpen)).toBeLessThan(callOrder(deleteSession))
+  })
+
+  it('row button raises the confirmation beside the archive button', () => {
+    const deleteSession = vi.fn()
+    render(<DeleteSessionRowButton {...actionRow} deleteSession={deleteSession} />)
+    fireEvent.click(screen.getByRole('button', { name: '删除会话' }))
+    expect(deleteSession).toHaveBeenCalledWith(sid('one'))
   })
 })
 
@@ -508,6 +534,101 @@ describe('SessionArchiveConfirmDialog', () => {
   })
 })
 
+describe('SessionDeleteConfirmDialog', () => {
+  /** The dialog over a test-owned request source; settling clears the request the way apply does. */
+  function deleteDialog(
+    deleteStoredSession: SessionDeleteConfirmInjected['deleteStoredSession'],
+    stopAndDeleteSession: SessionDeleteConfirmInjected['stopAndDeleteSession'],
+    translate = t,
+  ) {
+    const request = createSnapshotStore<SessionDeleteConfirmRequest | null>(null)
+    const settleSessionDelete = vi.fn(() => { request.set(null) })
+    render(
+      <SessionDeleteConfirmDialog
+        {...overlay}
+        t={translate}
+        useDeleteRequest={bindSnapshotSelector(request)}
+        settleSessionDelete={settleSessionDelete}
+        deleteStoredSession={deleteStoredSession}
+        stopAndDeleteSession={stopAndDeleteSession}
+      />,
+    )
+    const ask = (activity?: SessionDeleteConfirmRequest['activity']): void => {
+      act(() => {
+        request.set({
+          sessionId: sid('one'),
+          displayTitle: 'Session title',
+          ...(activity === undefined ? {} : { activity }),
+        })
+      })
+    }
+    return { settleSessionDelete, ask, request }
+  }
+
+  it('renders nothing until a confirmation is requested', () => {
+    deleteDialog(vi.fn<SessionDeleteConfirmInjected['deleteStoredSession']>(async () => 'deleted'), vi.fn(async () => {}))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('names the session, deletes on confirm, and settles without the stop hop', async () => {
+    const deleteStoredSession = vi.fn(async () => 'deleted' as const)
+    const stopAndDeleteSession = vi.fn(async () => {})
+    const { settleSessionDelete, ask } = deleteDialog(deleteStoredSession, stopAndDeleteSession)
+    ask()
+    expect(screen.getByRole('dialog', { name: '删除此会话？' }).textContent).toContain('“Session title”')
+    fireEvent.click(screen.getByRole('button', { name: '删除' }))
+    expect(deleteStoredSession).toHaveBeenCalledWith(sid('one'))
+    expect(stopAndDeleteSession).not.toHaveBeenCalled()
+    await act(async () => {})
+    expect(settleSessionDelete).toHaveBeenCalledOnce()
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('keeps the dialog open in its stop-and-delete view when the plain delete is refused busy', async () => {
+    const pending = Promise.withResolvers<'deleted' | 'busy'>()
+    const deleteStoredSession = vi.fn(() => pending.promise)
+    const stopAndDeleteSession = vi.fn(async () => {})
+    const { settleSessionDelete, ask, request } = deleteDialog(deleteStoredSession, stopAndDeleteSession)
+    ask()
+    fireEvent.click(screen.getByRole('button', { name: '删除' }))
+    // The refusal switches the open request to the reported work: the dialog
+    // re-renders its stop-and-delete offer instead of settling.
+    await act(async () => { pending.resolve('busy') })
+    act(() => {
+      request.set({
+        sessionId: sid('one'), displayTitle: 'Session title',
+        activity: [{ kind: 'job', items: [{ id: 'bash-1', label: 'pnpm run build' }] }],
+      })
+    })
+    expect(settleSessionDelete).not.toHaveBeenCalled()
+    const lines = [...screen.getByRole('list', { name: '将被停止的工作' }).querySelectorAll('li')].map(li => li.textContent)
+    expect(lines).toEqual(['1 个后台任务：pnpm run build'])
+    fireEvent.click(screen.getByRole('button', { name: '停止并删除' }))
+    expect(stopAndDeleteSession).toHaveBeenCalledWith(sid('one'))
+    await act(async () => {})
+    expect(settleSessionDelete).toHaveBeenCalledOnce()
+  })
+
+  it('surfaces a rejected stop-and-delete and cancels without settling the switch', async () => {
+    const stopAndDeleteSession = vi.fn<SessionDeleteConfirmInjected['stopAndDeleteSession']>()
+      .mockRejectedValueOnce(new Error('stop exploded'))
+    const { settleSessionDelete, ask } = deleteDialog(vi.fn<SessionDeleteConfirmInjected['deleteStoredSession']>(async () => 'busy'), stopAndDeleteSession)
+    ask([{ kind: 'turn' }])
+    fireEvent.click(screen.getByRole('button', { name: '停止并删除' }))
+    await waitFor(() => { expect(screen.getByRole('alert').textContent).toBe('stop exploded') })
+    expect(settleSessionDelete).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(settleSessionDelete).toHaveBeenCalledOnce()
+  })
+
+  it('renders the English confirmation copy', () => {
+    const { ask } = deleteDialog(vi.fn<SessionDeleteConfirmInjected['deleteStoredSession']>(async () => 'deleted'), vi.fn(async () => {}), tEn)
+    ask()
+    expect(screen.getByRole('dialog', { name: 'Delete this session?' }).textContent)
+      .toContain('“Session title” and its full conversation history will be permanently deleted.')
+  })
+})
+
 // A provider outside this package may merge its own family into the kind map;
 // the dialog must describe it without knowing its copy.
 declare module '@deepseek-ai/dsh-workspace/types' {
@@ -608,6 +729,29 @@ describe('RowActionToast', () => {
     await toastSurface()
     expect(screen.queryByRole('alert')).toBeNull()
     expect(document.body.textContent).toBe('')
+  })
+
+  it.each([
+    ['zh', t, '会话已删除'],
+    ['en', tEn, 'Session deleted'],
+  ] as const)('renders the %s deletion notice as plain success copy with no actions', async (_locale, translate, message) => {
+    const { notify } = await toastSurface(undefined, translate)
+    notify({ kind: 'deleted', sessionId: sid('one') })
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toContain(message)
+    // A deletion cannot be undone: the notice carries no action buttons.
+    expect(alert.querySelectorAll('button')).toHaveLength(0)
+  })
+
+  it.each([
+    ['zh', t, '已停止并删除会话'],
+    ['en', tEn, 'Session stopped and deleted'],
+  ] as const)('renders the %s stopped-and-deleted notice without undo', async (_locale, translate, message) => {
+    const { notify } = await toastSurface(undefined, translate)
+    notify({ kind: 'stoppedAndDeleted', sessionId: sid('one') })
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toContain(message)
+    expect(alert.querySelectorAll('button')).toHaveLength(0)
   })
 
   it.each([

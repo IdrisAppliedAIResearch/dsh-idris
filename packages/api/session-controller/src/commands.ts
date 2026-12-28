@@ -19,6 +19,7 @@ import { buildForkSeed } from '@deepseek-ai/dsh-session/fork'
 import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
 import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
+import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
 import { SessionTitleInvalidError } from '@deepseek-ai/dsh-session-title'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
@@ -41,6 +42,8 @@ import type {
   SessionCancelValue,
   SessionCreateRequest,
   SessionCreateValue,
+  SessionDeleteRequest,
+  SessionDeleteValue,
   SessionForkRequest,
   SessionForkValue,
   SessionPromptRequest,
@@ -214,6 +217,88 @@ export class SessionCommandController {
         `failed to rename session "${request.sessionId}": ${String(error)}`,
         {},
       )
+    }
+  }
+
+  /**
+   * Delete one stored Session: its log and all of its generations are removed
+   * from persistence. While the session still has running work the call
+   * refuses as `session/delete-busy` naming that work; `stopActivity` asks
+   * the Host to stop it first, mirroring the archive-stop waterfall. The
+   * registry's archive and pin bookkeeping for the id is dropped in the same
+   * pass, and `api-session/removed` lets every open Client drop the row.
+   * @param request - Session identity and optional stop choice.
+   * @returns the deletion receipt.
+   */
+  async delete(request: SessionDeleteRequest): Promise<SessionDeleteValue> {
+    const sessionId = request.sessionId
+    const persistence = this.ctx.get('sessionPersistence')
+    if (persistence === undefined) {
+      // Unreachable in a web or desktop deployment; a deployment without
+      // storage has nothing to delete.
+      throw new RemoteError('gateway/internal', 'session deletion is unavailable: this deployment mounts no session storage', {})
+    }
+    const persisted = await persistence.stat(sessionId)
+    if (persisted === undefined) {
+      throw new RemoteError('session/not-found', `session "${sessionId}" not found`, { sessionId })
+    }
+    if (request.stopActivity === true) {
+      await this.stopSessionActivity(sessionId)
+    } else {
+      const activity = await this.ctx.waterfall(
+        'workspace/session-activity', { sessionId }, () => Promise.resolve([]),
+      )
+      if (activity.length > 0) {
+        throw new RemoteError(
+          'session/delete-busy',
+          `session "${sessionId}" still has running work`,
+          { sessionId, activity },
+        )
+      }
+    }
+    try {
+      await persistence.delete(sessionId)
+    } catch (error) {
+      if (error instanceof SessionAlreadyOwnedError) {
+        // A foreign process still writes the session: its stop did not
+        // release the lock yet, or another deployment owns it.
+        // No reported activity: the holder is a foreign process, and its
+        // work is invisible to the stop waterfall, so the list stays empty.
+        throw new RemoteError(
+          'session/delete-busy',
+          `session "${sessionId}" is still being written by another process`,
+          { sessionId, activity: [] },
+        )
+      }
+      throw new RemoteError(
+        'gateway/internal',
+        `failed to delete session "${sessionId}": ${String(error)}`,
+        { sessionId },
+      )
+    }
+    // Drop the registry bookkeeping: an unknown id is an idempotent no-op,
+    // so a session that was neither archived nor pinned costs nothing.
+    await this.ctx.workspaceRegistry.unarchiveSession(sessionId)
+    await this.ctx.workspaceRegistry.unpinSession(sessionId)
+    this.ctx.emit('api-session/removed', sessionId)
+    return { deleted: true }
+  }
+
+  /**
+   * Request every provider's stop for one Session; a failing provider is
+   * logged, never a reason to keep the session alive.
+   * @param sessionId - the session whose work is stopped.
+   */
+  private async stopSessionActivity(sessionId: SessionId): Promise<void> {
+    try {
+      await this.ctx.parallel('workspace/session-stop', { sessionId })
+    } catch (error: unknown) {
+      // ctx.parallel settles every listener and rejects with one AggregateError.
+      /* v8 ignore next -- the plain arm guards a rethrowing dispatcher. */
+      const failures = error instanceof AggregateError ? error.errors : [error]
+      for (const failure of failures) {
+        this.ctx.logger.warn(`session-controller: stopping session '${sessionId}' for deletion failed: ${String(failure)}`)
+      }
     }
   }
 

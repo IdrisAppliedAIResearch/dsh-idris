@@ -97,6 +97,26 @@ export class SessionForkError extends Error {
   }
 }
 
+/**
+ * Structured session-delete failure. A `session/delete-busy` refusal keeps
+ * the refusing activity in `rpcError.details` (`{ activity }`), matching the
+ * workspace archive-stop shape consumers already render.
+ */
+export class SessionDeleteError extends Error {
+  override readonly name = 'SessionDeleteError'
+
+  /**
+   * @param rpcError - Host business or folded transport error.
+   * @param sessionId - the session the deletion was refused or failed for.
+   */
+  constructor(
+    readonly rpcError: RemoteFailure,
+    readonly sessionId: SessionId,
+  ) {
+    super(`session delete failed: ${rpcError.code}: ${rpcError.message}`)
+  }
+}
+
 /** Identity-stable logical binding for one materialized Client Session. */
 export interface SessionBinding {
   readonly sessionId: SessionId
@@ -480,6 +500,21 @@ export class ClientSessions implements ISessions {
       if (!renamed.ok) throw new Error(`fork child rename failed: ${renamed.error.code}: ${renamed.error.message}`)
     }
     return childId
+  }
+
+  /**
+   * Delete one stored Session and every generation of its log on the Host.
+   * The row leaves the Host list through the Host's `api-session/removed`
+   * event; no catalog row is re-projected here.
+   * @param sessionId - the session to delete.
+   * @param options - whether the Host should stop the session's running work
+   *   instead of refusing the busy session.
+   * @throws {SessionDeleteError} with the refused or failed session id; a
+   *   busy refusal carries the activity in `rpcError.details`.
+   */
+  async delete(sessionId: SessionId, options?: { readonly stopActivity?: boolean }): Promise<void> {
+    const result = await this.manager.delete(sessionId, options)
+    if (!result.ok) throw new SessionDeleteError(result.error, sessionId)
   }
 
   /**

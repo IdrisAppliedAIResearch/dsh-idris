@@ -28,7 +28,7 @@ import {
   type SessionAccess, type SessionHandle,
   type SessionHandleReadResult,
   type SessionLocation, type SessionPersistenceCreateOptions,
-  type SessionPersistenceListOptions, type SessionPersistenceOpenOptions,
+  type SessionPersistenceDeleteOptions, type SessionPersistenceListOptions, type SessionPersistenceOpenOptions,
   type SessionPersistenceSnapshot, type SessionPersistenceStatOptions,
   type SessionPersistenceRevision as PersistenceRevision,
 } from '@deepseek-ai/dsh-session-persistence'
@@ -559,6 +559,52 @@ class JsonlSessionPersistence extends SessionPersistence {
     }
     signal?.throwIfAborted()
     return snapshots
+  }
+
+  /**
+   * Delete one stored Session: drop this process's bookkeeping, close the
+   * write handle this process holds (its buffered events drain and flush),
+   * and remove the artifact directory while no other process keeps the
+   * write lock.
+   * @param id - the stored session to delete.
+   * @param options - optional cancellation.
+   * @throws {SessionAlreadyOwnedError} while another process holds the write lock.
+   * @throws {SessionPersistenceNotFoundError} when the session does not exist.
+   */
+  async delete(id: SessionId, options?: SessionPersistenceDeleteOptions): Promise<void> {
+    options?.signal?.throwIfAborted()
+    // A created-but-unmaterialized session is visible to this process only
+    // through its pending entry; no artifact reached disk for it.
+    const pending = this.tracker.pendingOf(id)
+    const selected = await this.findLog(id, options?.signal)
+    if (selected === undefined && pending === undefined) {
+      throw new SessionPersistenceNotFoundError(id)
+    }
+    // The local writer's buffered events were the session's content; closing
+    // it drains and flushes them and releases the kernel lock, so a later
+    // append on the closed handle cannot re-create the artifact.
+    await this.tracker.closeWriter(id)
+    options?.signal?.throwIfAborted()
+    // The close may have materialized the artifact (a drained live buffer
+    // wrote it), so resolve its location after the close.
+    const materialized = selected ?? await this.findLog(id, options?.signal)
+    if (materialized !== undefined) {
+      const dir = dirname(materialized.sourcePath)
+      // A foreign holder keeps the kernel lock: deleting the directory would
+      // strand its writes, so the acquisition refuses with
+      // SessionAlreadyOwnedError. The lock file survives every release, so a
+      // fresh acquisition is a clean cross-process probe.
+      const lease = await SessionWriteLease.acquire(dir, id)
+      try {
+        await lease.release()
+      } finally {
+        // The whole session directory goes: current and historical
+        // generations plus the lock file no surviving session verifies.
+        await rm(dir, { recursive: true, force: true })
+      }
+    }
+    this.coldLogMemo.delete(id)
+    this.migrationPreparations.delete(id)
   }
 
   // --- handle-facing storage internals (package-private via the handle class below) ---

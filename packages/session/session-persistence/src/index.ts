@@ -108,6 +108,12 @@ export interface SessionPersistenceListOptions {
   readonly signal?: AbortSignal
 }
 
+/** Options for {@link SessionPersistence.delete}. */
+export interface SessionPersistenceDeleteOptions {
+  /** Optional cancellation for backend removal work. */
+  readonly signal?: AbortSignal
+}
+
 declare module '@deepseek-ai/cordis' {
   interface Context {
     sessionPersistence: SessionPersistence
@@ -201,6 +207,18 @@ export abstract class SessionPersistence extends Service {
    * @returns one snapshot per stored session.
    */
   abstract list(options?: SessionPersistenceListOptions): Promise<readonly SessionPersistenceSnapshot[]>
+
+  /**
+   * Delete one stored Session and its artifacts, removing it from `stat` and
+   * `list`. A write handle this process holds for the id is closed first —
+   * drained, flushed, and released — so a deleted Session cannot re-materialize
+   * from a still-open handle.
+   * @param id - the stored session to delete.
+   * @param options - optional cancellation.
+   * @throws {SessionAlreadyOwnedError} while another process holds the session's write lock.
+   * @throws {SessionPersistenceNotFoundError} when the session does not exist.
+   */
+  abstract delete(id: SessionId, options?: SessionPersistenceDeleteOptions): Promise<void>
 }
 
 export default SessionPersistence

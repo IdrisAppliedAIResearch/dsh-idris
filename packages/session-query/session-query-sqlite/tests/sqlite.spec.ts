@@ -201,6 +201,11 @@ class TestPersistence extends SessionPersistence {
     await TestPersistence.listEffect?.(options?.signal)
     return snapshots
   }
+
+  // The search engine never deletes; the seam method is a no-op here.
+  delete(): Promise<void> {
+    return Promise.resolve()
+  }
 }
 
 async function liveContext(config: ConstructorParameters<typeof SqliteSessionQueryEngine>[1] = { path: ':memory:' }): Promise<Context> {

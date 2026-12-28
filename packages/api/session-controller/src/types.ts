@@ -11,7 +11,7 @@ import type { SessionId, SessionSeqCursor } from '@deepseek-ai/dsh-session/types
 import type { SessionProjectionMap } from '@deepseek-ai/dsh-session-projection/types'
 import type { Principal } from '@deepseek-ai/dsh-typert-protocol'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
-import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
+import type { SessionActivity, WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 
 declare module '@deepseek-ai/dsh-session-projection/types' {
   interface SessionProjectionStateMap {
@@ -227,6 +227,16 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'session/title-invalid': { readonly sessionId: SessionId }
     'session/fork-unavailable': { readonly sessionId: SessionId }
     'session/migration-required': { readonly sessionId: SessionId }
+    /**
+     * The Session still has running work — its own turn, a subagent, a
+     * background job, or an active schedule — or its log is held by a
+     * foreign write handle, so deletion was refused; `activity` names what
+     * must stop first.
+     */
+    'session/delete-busy': {
+      readonly sessionId: SessionId
+      readonly activity: readonly SessionActivity[]
+    }
     'subagent/not-found': {
       readonly parentSessionId: SessionId
       readonly childSessionId: SessionId
@@ -388,6 +398,22 @@ export interface SessionCancelRequest {
 /** Receipt after cancellation is admitted to the live Agent. */
 export interface SessionCancelValue {
   readonly accepted: true
+}
+
+/** Session deletion request. */
+export interface SessionDeleteRequest {
+  readonly sessionId: SessionId
+  /**
+   * Ask the Host to stop the Session's running work instead of refusing.
+   * Without it a Session with any reported activity is refused as
+   * `session/delete-busy`, naming the activity.
+   */
+  readonly stopActivity?: boolean
+}
+
+/** Receipt after a Session deletion committed. */
+export interface SessionDeleteValue {
+  readonly deleted: true
 }
 
 /** Request to open one path prepared by a Session-aware caller on the Host desktop. */

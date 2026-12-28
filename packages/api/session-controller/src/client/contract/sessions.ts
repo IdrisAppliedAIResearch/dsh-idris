@@ -141,6 +141,17 @@ export interface ISessions {
     allowMigration?: boolean
   }): Promise<SessionId>
   /**
+   * Delete one stored Session and every generation of its log on the Host.
+   * A Session that still has running work is refused unless `stopActivity`
+   * asks the Host to stop it first; the busy refusal's `rpcError` details
+   * name that work.
+   * @param sessionId - the session to delete.
+   * @param options - whether the Host should stop the session's running work
+   *   instead of refusing.
+   * @throws {SessionDeleteError} when the Host refuses or the removal fails.
+   */
+  delete(sessionId: SessionId, options?: { readonly stopActivity?: boolean }): Promise<void>
+  /**
    * Borrow an already-retained Agent-scoped Context without extending its lifetime.
    * @param id - session id.
    * @returns the live scoped Context, or undefined without a retained generation.

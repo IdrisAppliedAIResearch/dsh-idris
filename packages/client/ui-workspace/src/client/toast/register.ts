@@ -100,5 +100,18 @@ export function registerToasts(
         filterAction: archiveFilterAction,
       }),
     }, ArchiveToastEntry)
+    // A deleted Session cannot be restored, so its notices carry no actions.
+    yield ctx.slots.register({
+      name: 'workspace.toast', key: 'deleted', locale: 'workspace',
+      inject: (): ToastDisplayInjected<'deleted'> => ({
+        display: (_notice, t) => ({ text: t('toast.deleted'), tone: 'success' }),
+      }),
+    }, ToastEntry<PropsRuntime<'workspace.toast', 'deleted'>>)
+    yield ctx.slots.register({
+      name: 'workspace.toast', key: 'stoppedAndDeleted', locale: 'workspace',
+      inject: (): ToastDisplayInjected<'stoppedAndDeleted'> => ({
+        display: (_notice, t) => ({ text: t('toast.stoppedAndDeleted'), tone: 'success' }),
+      }),
+    }, ToastEntry<PropsRuntime<'workspace.toast', 'stoppedAndDeleted'>>)
   })
 }

@@ -512,6 +512,11 @@ describe('SessionObservationReader cold path', () => {
       list(): Promise<readonly SessionPersistenceSnapshot[]> {
         return Promise.resolve([])
       }
+
+      // The observation reader never deletes; the seam method is a no-op here.
+      delete(): Promise<void> {
+        return Promise.resolve()
+      }
     }
 
     const ctx = await readerContext()

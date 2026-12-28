@@ -440,6 +440,24 @@ export class JsonlBackendTracker {
   }
 
   /**
+   * Close this process's write claim for one session ahead of artifact
+   * deletion: the claim's pending entry is dropped, and a constructed handle
+   * is closed (drained, flushed, lock released). A null claim closes nothing
+   * and an id without a claim resolves.
+   * @param id - the session whose writer is closed, if any.
+   * @throws when the handle's close reports a failure; the claim and pending
+   *   entry are already dropped, so a retry resolves as a no-op.
+   */
+  async closeWriter(id: SessionId): Promise<void> {
+    const writer = this.writers.get(id)
+    if (writer === undefined) return
+    this.writers.delete(id)
+    this.pending.delete(id)
+    if (writer === null) return
+    await writer.close()
+  }
+
+  /**
    * The pending entry for a created-but-unmaterialized session, if any.
    * @param id - the session to look up.
    * @returns the pending header and in-memory revision.

@@ -7,6 +7,7 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import type {
   SessionControlBaseline,
   SessionControlFrame,
+  SessionDeleteValue,
   SessionProjectionHints,
   SessionRenameValue,
   SessionSummary,
@@ -587,6 +588,25 @@ export class SessionManager {
       this.projectionStore(sessionId).apply('title', result.value.title, SessionSeq(result.value.seq))
     }
     return result
+  }
+
+  /**
+   * Delete one stored Session on the Host: its log and every generation are
+   * removed. The Host refuses while the session still has running work unless
+   * `stopActivity` asks it to stop that work first; the refusal carries the
+   * activity in its details.
+   * @param sessionId - the session to delete.
+   * @param options - whether the Host should stop the session's work first.
+   * @returns the deletion receipt, or the Remote failure.
+   */
+  async delete(
+    sessionId: SessionId,
+    options?: { readonly stopActivity?: boolean },
+  ): Promise<RemoteResult<SessionDeleteValue>> {
+    return this.remote.session.delete({
+      sessionId,
+      ...options?.stopActivity === true ? { stopActivity: true } : {},
+    })
   }
 
   /**
