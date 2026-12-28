@@ -290,7 +290,6 @@ All of these happened.
 | Both agents say the same, or build two versions of the same script | Each was asked and did not see the other | One leads. The laptop gets a message to both together with the desktop's answer, and checks and completes it. |
 | The model stays loaded after its agent was restarted | Only the running agent knew that it had loaded it | A small file remembers it |
 | "stop" waits in line | It was treated like any message | It interrupts |
-| A finished command waits for approval again | A second tap on Approve reset it | Ignore the second tap |
 | Hidden tools still reach the model | `hiddenTools` does not cover tools that come from the preset | A preset without them. Look at the request the model really gets. |
 | The agent is busy although it only waits | It kept its turn open until a certain time | A job in the background, then end the turn |
 | Web search stops after about six searches | The limit for use without a key | The desktop's own search on both devices: DuckDuckGo in an invisible Chrome, with a key only as the fallback |
@@ -313,6 +312,7 @@ All of these happened.
 | OpenCode's browser tool does nothing | OpenCode's own runtime cannot drive the browser | The engine runs in a Node process |
 | Voice input refuses a WAV file | It wants 16 kHz, one channel, 16 bits and the plain header of 44 bytes | Write the file again, as in `laptop_dsh.py` |
 | The home screen shows a letter instead of the icon | DSH had no icon and sent it with the wrong type | A PNG, sent as `image/png` |
+| A sandboxed agent can leave its sandbox, and nothing shows it | DSH's inspector (`experimental-inspector`, port 9230) runs any code inside DSH for every program on the PC, without a sign-in. The sandbox limits writing, not the network | Off in the web profile. After every upgrade: `curl http://127.0.0.1:9230/json/version` must fail on both devices |
 
 **Testing and deploying**
 
@@ -330,6 +330,7 @@ All of these happened.
 - **Look, change one thing, measure, keep or undo.** Before and after under the same conditions. A real run after every change, not only unit tests.
 - **Read the transcripts.** Most improvements came from reading what both agents did in a run that had worked.
 - **One lock for one laptop.** Nobody tests or deploys without it.
+- **Somebody else looks for holes.** What protects something gets a review by an agent that has not built it, gets the threat but not the opinion, and may try attacks on a copy. Here it found the two ways around the lock that its builder and I had both missed, because they lay next to it.
 - **Teammates for separate areas:** the chat app's look, the phone page, the laptop's tools, the public projects. Each got the human's own words, the files that are theirs, what they must not touch, how to test, and what to report. Only one agent deployed the plugin.
 - **Tidy as you go.** Every test makes a folder of its own and removes it. Every change says how to undo it.
 - **Asked the human:** the repair of the home folder, what becomes public and under which license, how to split the projects, and to sign in to the account. **Decided without asking:** the engine for pictures, where each image tower runs, 30 minutes until idle, and the wording of the agents' rules.
