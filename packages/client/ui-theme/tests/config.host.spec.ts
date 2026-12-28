@@ -48,20 +48,24 @@ describe('ui-theme host', () => {
     const configuration = await liveConfig(ctx, { Config, apply })
     const { fiber } = configuration
     const rows = collect(ctx)
-    expect(rows).toHaveLength(3)
+    expect(rows).toHaveLength(4)
     expect(rows[0]).toMatchObject({ kind: 'style' })
-    expect(rows[1]).toMatchObject({ kind: 'script', placement: 'body' })
-    expect(rows[2]).toMatchObject({ kind: 'script', placement: 'head', text: 'window.afterTheme=true' })
+    expect(rows[1]).toMatchObject({
+      kind: 'html', placement: 'head',
+      html: '<meta name="theme-color" content="#fff" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#151517" media="(prefers-color-scheme: dark)">',
+    })
+    expect(rows[2]).toMatchObject({ kind: 'script', placement: 'body' })
+    expect(rows[3]).toMatchObject({ kind: 'script', placement: 'head', text: 'window.afterTheme=true' })
     expect(rowText(rows[0])).toContain('@media(prefers-color-scheme:dark)')
-    expect(rowText(rows[1])).toContain('const preference = "system"')
-    expect(rowText(rows[1])).toContain('"14px"')
-    expect(rowText(rows[1])).not.toContain('--dsh-font-family')
+    expect(rowText(rows[2])).toContain('const preference = "system"')
+    expect(rowText(rows[2])).toContain('"14px"')
+    expect(rowText(rows[2])).not.toContain('--dsh-font-family')
     await configuration.update({ preference: 'dark', fontSize: 22, terminalFontSize: 18, terminalFontFamily: 'MesloLGS NF' })
-    expect(rowText(collect(ctx)[1])).toContain('"--dsh-terminal-font-size", "18px"')
-    expect(rowText(collect(ctx)[1])).toContain('"--dsh-font-family-terminal", "\\"MesloLGS NF\\""')
+    expect(rowText(collect(ctx)[2])).toContain('"--dsh-terminal-font-size", "18px"')
+    expect(rowText(collect(ctx)[2])).toContain('"--dsh-font-family-terminal", "\\"MesloLGS NF\\""')
     expect(rowText(collect(ctx)[0])).toContain('color-scheme:dark')
-    expect(rowText(collect(ctx)[1])).toContain('const preference = "dark"')
-    expect(rowText(collect(ctx)[1])).toContain('"22px"')
+    expect(rowText(collect(ctx)[2])).toContain('const preference = "dark"')
+    expect(rowText(collect(ctx)[2])).toContain('"22px"')
     await fiber.dispose()
     expect(collect(ctx)).toEqual([{ kind: 'script', placement: 'head', text: 'window.afterTheme=true' }])
   })
@@ -69,7 +73,7 @@ describe('ui-theme host', () => {
   it('uses the system preference without a settings provider', async () => {
     const ctx = new Context()
     await ctx.plugin({ Config, apply }).await()
-    expect(rowText(collect(ctx)[1])).toContain('const preference = "system"')
+    expect(rowText(collect(ctx)[2])).toContain('const preference = "system"')
   })
 
 

@@ -11,6 +11,7 @@ vi.mock('@deepseek-ai/dsh-client-web', () => ({
 }))
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
   vi.resetModules()
@@ -46,10 +47,27 @@ it('rejects the shared boot wait when the Desktop Host cannot start', async () =
 })
 
 it('leaves browser failure presentation with the Web boot kernel', async () => {
+  vi.useFakeTimers()
   document.body.innerHTML = '<div id="root"></div>'
   vi.stubGlobal('dshDesktopBoot', undefined)
   await import('../src/main.ts')
-  expect(boot.run).toHaveBeenCalledWith(undefined)
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(boot.run).toHaveBeenCalledTimes(1)
+  // No native failure handler: the Web boot kernel's boot page owns the report.
+  expect(boot.run.mock.calls[0]?.[0]).toBeUndefined()
+})
+
+it('holds the browser connection to the serve for one second', async () => {
+  vi.useFakeTimers()
+  document.body.innerHTML = '<div id="root"></div>'
+  vi.stubGlobal('dshDesktopBoot', undefined)
+  await import('../src/main.ts')
+  expect(boot.run).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(999)
+  expect(boot.run).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(boot.run).toHaveBeenCalledTimes(1)
+  expect(boot.run.mock.calls[0]?.[0]).toBeUndefined()
 })
 
 it.each(['root', 'readiness'])('reports missing %s before client plugin startup', async (missing) => {

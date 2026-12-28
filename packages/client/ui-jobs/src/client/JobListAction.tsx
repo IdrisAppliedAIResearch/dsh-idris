@@ -516,7 +516,7 @@ export function JobListAction({ sessionId, useJobs, watchRows, observe, killJob,
   )
 
   return (
-    <div ref={rootRef} onKeyDown={onKeyDown}>
+    <div ref={rootRef} className={css.root} onKeyDown={onKeyDown}>
       <button
         ref={triggerRef}
         type="button"

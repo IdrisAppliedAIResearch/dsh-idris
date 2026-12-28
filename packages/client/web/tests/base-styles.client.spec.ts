@@ -76,4 +76,19 @@ describe('web shell base.css', () => {
       `${literalContentSelectors.join(', ')} { text-autospace: no-autospace; }`,
     )
   })
+
+  it('pins the app box to the iOS safe area behind the transparent status bar', () => {
+    // index.html ships viewport-fit=cover + a black-translucent standalone
+    // status bar: the layout viewport is the whole screen, so #root keeps
+    // its chrome row clear of the status bar, Dynamic Island and side safe
+    // areas while the bottom stays edge-to-edge (the home indicator floats
+    // over the footer, and an inset bottom band would read as dead space).
+    // The transparent bar lets the webview's white pre-paint background
+    // show through on a slow first load; the cacheable index
+    // (frontend-static max-age=300) keeps that window near zero on typical
+    // relaunches. Engines without safe-area insets fall back to 0px.
+    expect(normalizedCss).toContain(
+      '#root { box-sizing: border-box; padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0px env(safe-area-inset-left, 0px); }',
+    )
+  })
 })

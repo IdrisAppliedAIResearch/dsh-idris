@@ -28,6 +28,18 @@
 
 .trigger {
   gap: 4px;
+  /* Single-line count: the title yields first, and if the row still cannot
+     fit the band the label elides instead of wrapping the row off its 28px
+     rhythm or running over the controls beside it. */
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.count {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .switcherTrigger {
@@ -51,6 +63,7 @@
   white-space: nowrap;
 }
 
+.trigger svg,
 .switcherTrigger svg {
   flex: none;
 }

@@ -107,6 +107,11 @@
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
+  /* The title gives up header width first: a zero foundation lets the actions
+     band keep its preferred width while the row narrows, and the max-content
+     cap keeps the title from pushing the actions away when there is room. */
+  flex: 1 1 0;
+  max-width: max-content;
 }
 
 .crumbSeg {
@@ -154,22 +159,28 @@ button.crumb:hover {
   cursor: default;
 }
 
-.headerActions {
+/* The two trailing clusters give width only after the title has collapsed,
+   and only down to what their occupants' own floors allow. `flex: none` there
+   meant an over-subscribed phone row never squeezed them, so a text-bearing
+   occupant (the live job count, a long preset name) ran out of its box and
+   painted over the control beside it. Each occupant owns its own floor and
+   ellipsis; these rules only let the row reach them. */
+.headerActions,
+.headerUtilities {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   align-items: center;
   gap: 8px;
 }
 
 .headerUtilities {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
   margin-left: 20px;
 }
 
-.headerUtilities:empty {
+/* renderSlot mounts an empty display:contents wrapper even with no occupants,
+   so :empty never matches; hide the seat until the slot actually renders. */
+.headerUtilities:not(:has(> :not([data-slot]), > [data-slot]:not(:empty))) {
   display: none;
 }
 

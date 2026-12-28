@@ -319,7 +319,9 @@ describe('AppFrame normal width concessions', () => {
     expect(instance.getSnapshot().layoutInfo).toMatchObject({ rightbarShown: true, rightbar: 864 })
     act(() => { instance.actions.closeRightbar() })
     resize(455)
-    expect(tracks(frame)).toEqual([56, 0])
+    // Below SIDEBAR_RAIL_MIN_VIEWPORT there is no rail either: the phone frame
+    // keeps its whole width for the centre and carries the reopen seat.
+    expect(tracks(frame)).toEqual([0, 0])
     resize(1920)
     expect(tracks(frame)).toEqual([420, 0])
   })
@@ -374,6 +376,49 @@ describe('AppFrame normal width concessions', () => {
     act(() => { instance.actions.toggleSidebar() })
     expect(tracks(frame)[0]).toBe(280)
     expect(instance.getSnapshot().layoutInfo.sidebar).toBe(0)
+  })
+
+  it('floats the expanded list over the centre when no track can pay for it', () => {
+    // A phone frame cannot concede 280px of its width to the list and keep a
+    // usable centre: the open list must leave the conversation's tracks alone.
+    frameWidth = 390
+    const { frame, instance, sidebarOwner } = mountFrame()
+    expect(tracks(frame)).toEqual([0, 0])
+    expect(frame.dataset.sidebarDrawer).toBeUndefined()
+    act(() => { instance.actions.toggleSidebar() })
+    expect(tracks(frame)).toEqual([0, 0])
+    expect(frame.dataset.sidebarDrawer).toBe('true')
+    expect(frame.style.getPropertyValue('--dsh-sidebar-drawer-width')).toBe('280px')
+    expect(sidebarOwner()).toEqual({ collapsed: false, width: 280 })
+    // A floating list has no track edge to grab, and it carries its own ground.
+    expect(frame.querySelector('[data-side="sidebar"]')).toBeNull()
+    expect(frame.querySelector('[data-shell-scrim]')).toBeTruthy()
+    act(() => { instance.actions.toggleSidebar() })
+    expect(frame.dataset.sidebarDrawer).toBeUndefined()
+    expect(frame.querySelector('[data-shell-scrim]')).toBeNull()
+  })
+
+  it('drops the rail and mounts the reopen seat on a phone frame', () => {
+    // 56px of a 390px screen buys a strip that holds nothing but toggles, so a
+    // collapsed sidebar hides the column outright — as on macOS desktop — and
+    // the frame carries the open/New Session controls where they stay reachable.
+    frameWidth = 390
+    const { frame, instance, sidebarOwner, queryByTestId } = mountFrame()
+    expect(tracks(frame)).toEqual([0, 0])
+    expect(sidebarOwner()).toEqual({ collapsed: true, width: 0 })
+    expect(frame.dataset.leadingSeat).toBe('true')
+    expect(frame.querySelector('[data-shell-leading]')).not.toBeNull()
+    expect(queryByTestId('shell.leading-content')).toBeTruthy()
+    // The seat belongs to the collapsed state: the drawer owns its own toggle.
+    act(() => { instance.actions.toggleSidebar() })
+    expect(frame.dataset.leadingSeat).toBeUndefined()
+    expect(queryByTestId('shell.leading-content')).toBeNull()
+    // A frame that can afford the rail keeps it and keeps no seat.
+    resize(1023)
+    act(() => { instance.actions.toggleSidebar() })
+    expect(tracks(frame)).toEqual([56, 0])
+    expect(frame.dataset.leadingSeat).toBeUndefined()
+    expect(queryByTestId('shell.leading-content')).toBeNull()
   })
 })
 

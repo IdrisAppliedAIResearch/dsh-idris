@@ -21,6 +21,13 @@ export const SIDEBAR_COLLAPSED = 56
  * LG breakpoint); a manual toggle below it re-expands over the squeezed center
  * (stores.ts narrowExpanded). */
 export const SIDEBAR_AUTO_COLLAPSE = 1024
+/** Viewport width below which a collapsed sidebar keeps no rail at all. macOS
+ * desktop and the Windows caption row already hide the column entirely; a phone
+ * frame is the same case in a browser — 56px of a 390px screen buys a strip
+ * that can hold nothing but toggles while the conversation loses 14% of its
+ * width. The frame then hides the column and mounts the reopen controls in its
+ * leading seat, so collapsing actually collapses. */
+export const SIDEBAR_RAIL_MIN_VIEWPORT = 600
 /** Right column drag clamp floor. */
 export const RIGHTBAR_MIN = 300
 /** Maximum normal right panel width as a fraction of the frame. */

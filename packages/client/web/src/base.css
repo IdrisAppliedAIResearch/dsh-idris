@@ -6,6 +6,60 @@ body,
 #root {
   height: 100%;
   margin: 0;
+  /* Lock the document to the screen: no page-level horizontal or vertical
+     scroll (the app fills the viewport and the inner panels scroll within
+     their own boxes). */
+  overflow: hidden;
+}
+
+/* iOS home-screen web app: index.html ships `viewport-fit=cover` and a
+   `black-translucent` (fully transparent) status bar, so the layout
+   viewport is the whole screen and the app canvas runs edge-to-edge under
+   the system glyphs. Inset the app box from the status bar, Dynamic Island
+   and side safe areas so the chrome row stays clear of the system glyphs,
+   while the canvas shows through behind the transparent bar. The bottom
+   stays edge-to-edge on purpose: insetting it too leaves a dead band under
+   the footer and makes the whole frame read as shorter than the screen, so
+   the footer and composer run to the screen's bottom edge with the system
+   home indicator floating over them, native-style. The transparent bar
+   also lets the webview's white pre-paint background show through on a
+   slow first load; the cacheable index (frontend-static max-age=300) keeps
+   that window near zero on typical relaunches. Engines without safe-area
+   insets (desktop browsers, Electron) resolve `env()` to the 0px fallback,
+   so the padding is a no-op outside iOS. */
+#root {
+  box-sizing: border-box;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) 0px env(safe-area-inset-left, 0px);
+}
+
+/* The document box IS the viewport box. A page that only sizes itself to
+   `height: 100%` still keeps a layout viewport that a phone browser can be
+   taller or shorter than (its toolbar collapsing, the soft keyboard, an
+   installed app's own bar), and the difference is what the user then drags:
+   the whole app shifts up/down or left/right. Pinning the two roots to the
+   viewport edges makes them exactly as large as the visible screen and never
+   larger, so there is no offset left to pan. `touch-action: manipulation`
+   drops the double-tap zoom that would otherwise re-scale and shift the frame
+   under a finger. */
+html,
+body {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  touch-action: manipulation;
+}
+
+/* No scroll container hands its scroll to the document. Scroll chaining is
+   how a phone browser decides the page itself moved: an inner panel reaching
+   its edge chains out, and the browser answers by rubber-band dragging the
+   document or — in an installed web app — by pulling in its own native
+   app bar, which resizes the screen the app is laid out for. `none` stops
+   every scroll at its own edge, so the app bar never enters and the app
+   never moves. Specificity 0: a component that wants chaining opts back in. */
+*,
+*::before,
+*::after {
+  overscroll-behavior: none;
 }
 
 body {

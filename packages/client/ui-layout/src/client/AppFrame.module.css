@@ -62,6 +62,34 @@
   border-right: 0.5px solid var(--dsw-alias-border-l3);
 }
 
+/* A frame too narrow to pay a sidebar track out of its protected centre
+   (AppFrame.tsx sidebarDrawer) floats the list over the centre instead: the
+   track keeps the rail's width, so opening the navigation resizes nothing,
+   and the list keeps the width its rows were designed for rather than being
+   crushed into the remainder of a phone screen — which pushed the
+   conversation's own controls past the screen edge, out of reach.
+   The column stays in its grid cell (an out-of-flow child would leave that
+   cell for the next item and shift every track): it simply declares the
+   drawer's width, which spills right across the fixed rail track, and stops
+   clipping so the spill paints. */
+.frame[data-sidebar-drawer] .sidebarCol {
+  position: relative;
+  z-index: 16;
+  width: var(--dsh-sidebar-drawer-width, 280px);
+  overflow: visible;
+  border-right: 0.5px solid var(--dsw-alias-border-l3);
+  box-shadow: 0 10px 28px rgb(15 17 21 / 0.18);
+}
+
+/* The ground behind the drawer: it marks the centre as idle and a tap on it
+   closes the list. It sits under the column (16) and above the panels. */
+.drawerScrim {
+  position: absolute;
+  inset: 0;
+  z-index: 15;
+  background: rgb(15 17 21 / 0.24);
+}
+
 .centerCol {
   min-width: 0;
   display: flex;
@@ -190,6 +218,22 @@
 
 :global([data-platform='darwin'][data-fullscreen]) .leadingSeat {
   left: 12px;
+}
+
+/* A phone frame in a browser hides the collapsed column outright
+   (columns.ts SIDEBAR_RAIL_MIN_VIEWPORT), which takes the rail's own controls
+   off screen with it — collapsing then has nothing left to reopen the list
+   from. The frame mounts the reopen seat there instead: it takes the chrome
+   row's leading corner rather than the macOS band, and publishes the inline
+   band the two controls occupy (8 + 28 + 8 + 28 + 12) so the conversation
+   title starts past them instead of running under them. */
+:global(html:not([data-platform='darwin'])) .frame[data-leading-seat] {
+  --dsh-frame-leading-clearance: 84px;
+}
+
+:global(html:not([data-platform='darwin'])) .frame[data-leading-seat] .leadingSeat {
+  top: 6px;
+  left: 8px;
 }
 
 /* The frame declares no window drag of its own: every chrome row owns the drag

@@ -29,7 +29,7 @@ afterEach(() => {
 describe('theme bootstrap row', () => {
   it('colors the body with head CSS before applying body state', () => {
     mockSystemDark(false)
-    const [head, body] = bootThemeInjections('dark')
+    const [head, , body] = bootThemeInjections('dark')
     expect(head).toMatchObject({ kind: 'style' })
     expect(body).toMatchObject({ kind: 'script', placement: 'body' })
     if (head?.kind !== 'style') throw new Error('theme head bootstrap row is not a style')
@@ -76,6 +76,19 @@ describe('theme bootstrap row', () => {
     expect(document.body.hasAttribute(DARK_ATTRIBUTE)).toBe(false)
   })
 
+  it('publishes the boot canvas as static theme-color metadata for surrounding browser chrome', () => {
+    const meta = (preference: ThemePreference): string | undefined => {
+      const row = bootThemeInjections(preference).find(candidate => candidate.kind === 'html')
+      return row?.kind === 'html' ? row.html : undefined
+    }
+    expect(meta('dark')).toBe('<meta name="theme-color" content="#151517">')
+    expect(meta('light')).toBe('<meta name="theme-color" content="#fff">')
+    expect(meta('system')).toBe(
+      '<meta name="theme-color" content="#fff" media="(prefers-color-scheme: light)">'
+      + '<meta name="theme-color" content="#151517" media="(prefers-color-scheme: dark)">',
+    )
+  })
+
   it('writes the durable font sizes and their defaults', () => {
     mockSystemDark(false)
     executeBootstrap('light', { text: 22, code: 15, terminal: 18 })
@@ -90,7 +103,7 @@ describe('theme bootstrap row', () => {
 
   it('writes normalized durable font lists and leaves empty lists unset', () => {
     mockSystemDark(false)
-    const [, body] = bootThemeInjections('light', undefined, { text: 'Inter', code: '', terminal: 'MesloLGS NF</script>, monospace' })
+    const [, , body] = bootThemeInjections('light', undefined, { text: 'Inter', code: '', terminal: 'MesloLGS NF</script>, monospace' })
     if (body?.kind !== 'script') throw new Error('theme body bootstrap row is not a script')
     expect(body.text).not.toContain('<')
     runInNewContext(body.text, { document, matchMedia: globalThis.matchMedia })

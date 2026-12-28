@@ -38,11 +38,31 @@ export const Config: z<Config> = z.object({
 
 const HTML_MIME = 'text/html; charset=utf-8'
 
+/**
+ * Cache discipline: Vite-hashed paths under `assets/` are content-addressed
+ * and immutable for a year. The index is re-rendered per request (injection
+ * rows carry the current durable theme), but it must be cacheable on the
+ * phone: the iOS home-screen web app ships a transparent status bar
+ * (`black-translucent` + `viewport-fit=cover` in apps/web index.html), so a
+ * `no-cache` index makes every launch pay a network first byte, and the
+ * webview's white pre-paint background shows through the clear bar during
+ * that window. `max-age=300` makes a typical relaunch paint from the
+ * phone's disk cache instead; the cost is that a new build or theme flip
+ * reaches the phone within at most 5 minutes, and the deploy sync retains
+ * previous builds' hashed assets (sync-dsh-deploy) so an index cached
+ * inside that window still resolves them.
+ */
+function cacheControl(pathname: string): string {
+  return pathname.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'public, max-age=300'
+}
+
 const MIME: Record<string, string> = {
   '.html': HTML_MIME,
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
+  // Install tiles (apple-touch-icon) are PNGs; Safari inspects their type.
+  '.png': 'image/png',
   '.json': 'application/json',
   '.map': 'application/json',
   '.webmanifest': 'application/manifest+json',
@@ -101,7 +121,7 @@ export async function serveStatic(
     res.end()
     return
   }
-  res.writeHead(200, { 'content-type': type })
+  res.writeHead(200, { 'content-type': type, 'cache-control': cacheControl(pathname) })
   res.end(body)
 }
 

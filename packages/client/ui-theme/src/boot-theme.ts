@@ -24,6 +24,20 @@ function bootThemeStyle(preference: ThemePreference): string {
   return `${light}@media(prefers-color-scheme:dark){${dark}}`
 }
 
+/**
+ * Static `theme-color` rows so surrounding browser chrome (iOS/Safari status
+ * bar, Android toolbar) follows the boot canvas from the first render; iOS
+ * reads this metadata at document load and does not retint later, so the
+ * presenter's dynamic update alone is not enough. A `system` preference ships
+ * both media-guarded variants; a fixed preference ships its exact color.
+ */
+function bootThemeMeta(preference: ThemePreference): string {
+  if (preference === 'dark') return `<meta name="theme-color" content="${DARK_BACKGROUND}">`
+  if (preference === 'light') return `<meta name="theme-color" content="${LIGHT_BACKGROUND}">`
+  return `<meta name="theme-color" content="${LIGHT_BACKGROUND}" media="(prefers-color-scheme: light)">`
+    + `<meta name="theme-color" content="${DARK_BACKGROUND}" media="(prefers-color-scheme: dark)">`
+}
+
 /** Build the body script that installs the palette selector and font variables. */
 function bootThemeBodyScript(preference: ThemePreference, fontSizes: FontSizes, fontFamilies: FontFamilies): string {
   const sizes = FONT_ROLES.map(role =>
@@ -59,6 +73,7 @@ export function bootThemeInjections(
 ): IndexInjection[] {
   return [
     { kind: 'style', text: bootThemeStyle(preference) },
+    { kind: 'html', placement: 'head', html: bootThemeMeta(preference) },
     { kind: 'script', placement: 'body', text: bootThemeBodyScript(preference, fontSizes, fontFamilies) },
   ]
 }

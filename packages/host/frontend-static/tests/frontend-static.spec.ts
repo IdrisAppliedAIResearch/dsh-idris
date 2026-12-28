@@ -39,6 +39,9 @@ async function loadComposition(): Promise<Context> {
   await writeFile(join(dist, 'app.js'), 'export {}')
   await writeFile(join(dist, 'blob.bin'), 'BLOB')
   await writeFile(join(dist, 'manifest.webmanifest'), '{}')
+  await writeFile(join(dist, 'apple-touch-icon.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+  await mkdir(join(dist, 'assets'))
+  await writeFile(join(dist, 'assets', 'index-abc123.js'), 'export const hashed = true')
   await mkdir(join(dist, 'empty'))
   const configPath = join(root, 'cordis.yml')
   await writeFile(configPath, [
@@ -83,17 +86,18 @@ async function loadComposition(): Promise<Context> {
   return context
 }
 
-/** GET (by default) one path against the running server; returns status, content-type, and the body. */
+/** GET (by default) one path against the running server; returns status, content-type, cache-control, and the body. */
 async function request(
   port: number | undefined,
   path: string,
   init?: RequestInit,
-): Promise<{ status: number; type: string | null; body: string }> {
+): Promise<{ status: number; type: string | null; cache: string | null; body: string }> {
   if (port === undefined) throw new Error('frontend-static test: the listener has not bound a port')
   const response = await fetch(`http://127.0.0.1:${String(port)}${path}`, init)
   return {
     status: response.status,
     type: response.headers.get('content-type'),
+    cache: response.headers.get('cache-control'),
     body: await response.text(),
   }
 }
@@ -131,11 +135,22 @@ describe('real Loader composition', () => {
     expect(await request(port, '/manifest.webmanifest')).toMatchObject({
       status: 200,
       type: 'application/manifest+json',
+      // Unhashed install metadata is kept for five minutes, so a rebuilt manifest is seen soon.
+      cache: 'public, max-age=300',
       body: '{}',
     })
+    // Content-addressed hashed assets are immutable for a year.
+    expect(await request(port, '/assets/index-abc123.js')).toMatchObject({
+      status: 200,
+      cache: 'public, max-age=31536000, immutable',
+      body: 'export const hashed = true',
+    })
+    // Install-tile PNGs ship with their real media type.
+    expect((await request(port, '/apple-touch-icon.png')).type).toBe('image/png')
     expect(await request(port, '/app.js', { method: 'HEAD' })).toEqual({
       status: 200,
       type: 'text/javascript; charset=utf-8',
+      cache: 'public, max-age=300',
       body: '',
     })
     await writeFile(join(root!, 'dist', 'app.js'), 'export const rebuilt = true')
@@ -155,6 +170,8 @@ describe('real Loader composition', () => {
       const got = await request(port, path, authenticated())
       expect(got.status).toBe(200)
       expect(got.type).toBe('text/html; charset=utf-8')
+      // A relaunch from the home screen paints from the cache; a new build is seen within five minutes.
+      expect(got.cache).toBe('public, max-age=300')
       expect(got.body).toContain('__T__')
       expect(got.body).toContain('shell')
       // The served document carries the entry-directory base exactly once, and
@@ -169,6 +186,7 @@ describe('real Loader composition', () => {
     expect(await request(port, '/', authenticated({ method: 'HEAD' }))).toEqual({
       status: 200,
       type: 'text/html; charset=utf-8',
+      cache: 'public, max-age=300',
       body: '',
     })
     untap()
@@ -180,7 +198,7 @@ describe('real Loader composition', () => {
     for (const path of ['/', '/index.html']) {
       const get = await request(port, path, authenticated())
       const head = await request(port, path, authenticated({ method: 'HEAD' }))
-      expect(get).toEqual({ status: 404, type: null, body: '' })
+      expect(get).toEqual({ status: 404, type: null, cache: null, body: '' })
       expect(head).toEqual(get)
     }
 
@@ -198,12 +216,13 @@ describe('real Loader composition', () => {
     for (const path of [...ordinaryMisses, ...assetMisses]) {
       const get = await request(port, path)
       const head = await request(port, path, { method: 'HEAD' })
-      expect(get).toEqual({ status: 404, type: null, body: '' })
+      expect(get).toEqual({ status: 404, type: null, cache: null, body: '' })
       expect(head).toEqual(get)
     }
     expect(await request(port, '/api/no/such/route', authenticated())).toEqual({
       status: 404,
       type: 'text/plain;charset=UTF-8',
+      cache: null,
       body: 'not found',
     })
 

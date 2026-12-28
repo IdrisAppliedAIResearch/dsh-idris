@@ -19,7 +19,7 @@ import type { ReactNode } from 'react'
 import type {
   PropsLocale, PropsRenderSlots, PropsRuntime, PropsStore,
 } from '@deepseek-ai/dsh-client-ui-slots'
-import { CENTER_MIN, clampWidth, computeColumns, RIGHTBAR_DEFAULT_RATIO, RIGHTBAR_MAX_RATIO, RIGHTBAR_MIN, SIDEBAR_AUTO_COLLAPSE, SIDEBAR_COLLAPSED, SIDEBAR_DEFAULT } from './columns.ts'
+import { CENTER_MIN, clampWidth, computeColumns, RIGHTBAR_DEFAULT_RATIO, RIGHTBAR_MAX_RATIO, RIGHTBAR_MIN, SIDEBAR_AUTO_COLLAPSE, SIDEBAR_COLLAPSED, SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, SIDEBAR_RAIL_MIN_VIEWPORT } from './columns.ts'
 import { DocumentTitle } from './DocumentTitle.tsx'
 import type { createLayoutStore } from './stores.ts'
 import css from './AppFrame.module.css'
@@ -164,14 +164,29 @@ export function AppFrame({
     : layoutInfo.sidebar === 0 ? SIDEBAR_DEFAULT : layoutInfo.sidebar
   const rightbarPreference = layoutInfo.rightbar ?? viewport * RIGHTBAR_DEFAULT_RATIO
   // Desktop reopen controls occupy the frame's shell.leading seat (macOS) or
-  // the Windows caption row; neither platform keeps an icon rail.
+  // the Windows caption row; neither platform keeps an icon rail. A phone frame
+  // in a browser joins them: below SIDEBAR_RAIL_MIN_VIEWPORT the rail is a 56px
+  // tax on a 390px screen that can hold nothing but toggles, so collapsing hides
+  // the column outright and the reopen controls move to the leading seat.
   const darwin = document.documentElement.dataset.platform === 'darwin'
-  const collapsedWidth = darwin
-    || document.documentElement.hasAttribute('data-windows-titlebar') ? 0 : SIDEBAR_COLLAPSED
+  const windowsCaption = document.documentElement.hasAttribute('data-windows-titlebar')
+  const raillessCollapse = !darwin && !windowsCaption && viewport < SIDEBAR_RAIL_MIN_VIEWPORT
+  const collapsedWidth = darwin || windowsCaption || raillessCollapse
+    ? 0 : SIDEBAR_COLLAPSED
   // Opening on a narrow frame collapses the left sidebar. Eligibility must
   // include that space before the occupant's first shown report arrives.
   const normal = computeColumns(viewport, !layoutInfo.rightbarShown && narrow ? 0 : sidebarPreference, rightbarPreference, collapsedWidth)
-  const cols = computeColumns(viewport, sidebarPreference, layoutInfo.rightbarTrack ? rightbarPreference : 0, collapsedWidth)
+  // An expanded sidebar is paid for out of the centre, which the frame protects
+  // at CENTER_MIN. A frame that cannot afford rail + sidebar + CENTER_MIN has
+  // no honest in-flow expand: the track leaves a centre narrower than its own
+  // controls, and those controls (the composer's action row) spill past the
+  // screen edge where nothing can reach them. There the column floats over the
+  // centre as a drawer and the track keeps the rail's width, so opening the
+  // list moves nothing: the centre keeps the exact layout it had.
+  const expandedTrack = clampWidth(sidebarPreference, SIDEBAR_MIN, SIDEBAR_MAX)
+  const sidebarDrawer = narrow && !sidebarCollapsed && viewport - expandedTrack < CENTER_MIN
+  const drawerWidth = Math.min(expandedTrack, Math.max(SIDEBAR_COLLAPSED, viewport - collapsedWidth))
+  const cols = computeColumns(viewport, sidebarDrawer ? 0 : sidebarPreference, layoutInfo.rightbarTrack ? rightbarPreference : 0, collapsedWidth)
   const colsRef = useRef(cols)
   colsRef.current = cols
   const rightbarWidth = useRef(normal.rightbar)
@@ -241,8 +256,8 @@ export function AppFrame({
   const rightbarMax = cols.rightbar === 0 ? 0 : clampWidth(rightbarPreference, RIGHTBAR_MIN, viewport * RIGHTBAR_MAX_RATIO)
   const sidebar = useMemo(() => renderSlot('sidebar', {
     collapsed: sidebarCollapsed,
-    width: cols.sidebar,
-  }), [renderSlot, sidebarCollapsed, cols.sidebar])
+    width: sidebarDrawer ? drawerWidth : cols.sidebar,
+  }), [renderSlot, sidebarCollapsed, sidebarDrawer, drawerWidth, cols.sidebar])
   const main = useMemo(() => (
     <MainPanel usePanelInfo={usePanelInfo} renderSlot={renderSlot} />
   ), [usePanelInfo, renderSlot])
@@ -253,7 +268,7 @@ export function AppFrame({
   // row (ui-sidebar). AppFrame.module.css publishes the matching
   // --dsh-frame-leading-clearance under the same collapsed condition.
   const leading = useMemo(() => renderSlot('shell.leading', {}), [renderSlot])
-  const leadingMounted = darwin && sidebarCollapsed
+  const leadingMounted = (darwin || raillessCollapse) && sidebarCollapsed
 
   return (
     <div
@@ -262,10 +277,13 @@ export function AppFrame({
       style={{
         ...(document.documentElement.hasAttribute('data-windows-titlebar')
           ? { '--dsh-windows-sidebar-width': `${cols.sidebar}px` } : {}),
+        ...(sidebarDrawer ? { '--dsh-sidebar-drawer-width': `${drawerWidth}px` } : {}),
         gridTemplateColumns:
           `${cols.sidebar}px minmax(${cols.rightbar === 0 ? 0 : CENTER_MIN}px, 1fr) minmax(0px, ${rightbarMax}px)`,
       }}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
+      data-sidebar-drawer={sidebarDrawer || undefined}
+      data-leading-seat={leadingMounted || undefined}
       data-rightbar-collapsed={cols.rightbar === 0 || undefined}
       data-rightbar-fullscreen={layoutInfo.rightbarFullscreen || undefined}
       data-rightbar-instant={layoutInfo.rightbarInstant || undefined}
@@ -277,6 +295,11 @@ export function AppFrame({
         useSessions={useSessions}
         usePanelInfo={usePanelInfo}
       />
+      {/* The drawer's ground: the centre stays exactly where it was and a tap
+          outside the list closes it (the list's own header toggle also does). */}
+      {sidebarDrawer && (
+        <div className={css.drawerScrim} data-shell-scrim onClick={() => actions.toggleSidebar()} aria-hidden="true" />
+      )}
       <div className={css.sidebarCol}>
         {sidebar}
       </div>
@@ -297,8 +320,10 @@ export function AppFrame({
           {leading}
         </div>
       )}
-      {/* The collapsed rail is fixed-width: no resize handle while closed. */}
-      {!sidebarCollapsed && <DragHandle side="sidebar" left={cols.sidebar} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onDragEnd} />}
+      {/* The collapsed rail is fixed-width: no resize handle while closed, and
+          none while the column floats as a drawer (a floating list has no track
+          edge for the reader to grab). */}
+      {!sidebarCollapsed && !sidebarDrawer && <DragHandle side="sidebar" left={cols.sidebar} onStart={onSidebarStart} onDrag={onSidebarDrag} onEnd={onDragEnd} />}
       {layoutInfo.rightbarShown && !layoutInfo.rightbarFullscreen && normal.rightbar > 0 && (
         <DragHandle side="rightbar" left={viewport - normal.rightbar} onStart={onRightbarStart} onDrag={onRightbarDrag} onEnd={onDragEnd} />
       )}

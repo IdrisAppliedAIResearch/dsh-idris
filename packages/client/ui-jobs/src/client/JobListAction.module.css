@@ -1,7 +1,25 @@
+/* The seat's root is what the header cluster actually lays out, and a flex
+   item's minimum is its content size: with no floor here the full count text
+   held this item open past the cluster and painted over the controls beside it
+   (a phone header puts the action next to the workspace picker). */
+.root {
+  min-width: 0;
+  /* Floor alone is not enough: as a plain block it sized its trigger to the
+     full label and let that spill. As a flex container the trigger becomes a
+     shrinkable item, so the count elides inside the seat instead of running
+     over the controls beside it. */
+  display: flex;
+}
+
 .trigger {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  /* The count is the shrinkable part of this control: a flex item's minimum is
+     its content size, so without the floor the label ran out of its box and
+     painted over the header control next to it (a phone header puts this action
+     beside the workspace picker). */
+  min-width: 0;
   min-height: 28px;
   padding: 3px 2px;
   border: 0;
@@ -32,6 +50,12 @@
 
 .count {
   margin: 0 5px;
+  /* Paired with the trigger's floor: the label is the part that gives, and it
+     marks the cut instead of running over the control beside it. */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Portaled and fixed in the viewport with coordinates supplied inline from the
