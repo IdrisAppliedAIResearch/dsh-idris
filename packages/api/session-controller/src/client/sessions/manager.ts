@@ -577,6 +577,18 @@ export class SessionManager {
   }
 
   /**
+   * Contract session.rewind; the Host commits the marker and replacement and
+   * returns the marker seq.
+   * @param opts - session id and exact user-message event seq.
+   * @returns the rewind result, or the Remote failure.
+   */
+  async rewind(
+    opts: { sessionId: SessionId; atSeq: SessionSeq },
+  ): Promise<RemoteResult<{ rewoundSeq: number }>> {
+    return this.remote.session.rewind(opts)
+  }
+
+  /**
    * Rename a Session and update its title projection without opening its history.
    * @param sessionId - Session to rename.
    * @param title - raw title text for Host normalization.

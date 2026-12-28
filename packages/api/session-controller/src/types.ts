@@ -226,6 +226,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'session/steer-unavailable': { readonly itemId: MessageId }
     'session/title-invalid': { readonly sessionId: SessionId }
     'session/fork-unavailable': { readonly sessionId: SessionId }
+    'session/rewind-unavailable': { readonly sessionId: SessionId }
     'session/migration-required': { readonly sessionId: SessionId }
     /**
      * The Session still has running work — its own turn, a subagent, a
@@ -348,6 +349,18 @@ export interface SessionForkRequest {
 /** Identity of a newly forked Session. */
 export interface SessionForkValue {
   readonly sessionId: SessionId
+}
+
+/** Rewind request targeting one exact user message still on the surface. */
+export interface SessionRewindRequest {
+  readonly sessionId: SessionId
+  /** Exact user-message event seq to rewind to. */
+  readonly atSeq: number
+}
+
+/** Durable event seq of the `session/rewind` marker committed by the request. */
+export interface SessionRewindValue {
+  readonly rewoundSeq: number
 }
 
 /** Session prompt request. */

@@ -25,6 +25,7 @@ import type {
   ChatFlowDataInjected, ChatFlowInjected, ChatNodeInjected, ChatScrollPosition, ChatViewInjected,
   QuotaNoticeInjected, QuotaNoticeState, TurnTailOwnerProps,
 } from './contract/slots.ts'
+import type { ChatNode } from './contract/chat-nodes.ts'
 import type { ChatSnapshot } from './contract/snapshot.ts'
 import { EMPTY_CHAT_SNAPSHOT } from './contract/snapshot.ts'
 import { ApprovalCommand } from './chat/ApprovalCommand.tsx'
@@ -73,7 +74,7 @@ export const CHAT_NODE_INJECT: ChatNodeInjected = {
 
 /** Services required by the Chat target and its presentation registrations. */
 export const inject = [
-  'slots', 'sessions', 'uiWorkspace', 'uiSession', 'uiConversation', 'locale',
+  'slots', 'sessions', 'uiWorkspace', 'uiSession', 'uiConversation', 'conversation', 'locale',
   'configForms', 'remote', 'remote.session', 'sidebarRight',
 ]
 
@@ -136,6 +137,13 @@ export function apply(ctx: Context): void {
   const t = ctx.locale.bind(NS)
   const chatStore = createChatStore()
   const chatScrollPositions = new Map<SessionId, ChatScrollPosition>()
+  // Staged session rewinds: a click records the target turn and refills the prompt
+  // so the user can review or edit it. Nothing is committed yet — the next submit
+  // (Enter) commits the rewind and continues the conversation from there; clearing
+  // the draft or leaving the session discards it, so a cancel changes nothing.
+  const pendingRewind = new Map<SessionId, number>()
+  // Sessions whose input already has the staged-rewind commit hook attached.
+  const rewindHookRegistered = new Set<SessionId>()
   const chatSettings = ctx.configForms.get<ChatSettings>(CHAT_SETTINGS_NAMESPACE)
   const linkOpening = createSnapshotStore(chatSettings.getSnapshot().value?.linkOpening ?? DEFAULT_LINK_OPENING)
   ctx.effect(() => chatSettings.subscribe(() => {
@@ -292,6 +300,42 @@ export function apply(ctx: Context): void {
               .catch(() => {
                 // Fork or child-title failure leaves the source view unchanged.
               })
+          },
+          rewindAt: (seq) => {
+            const target = [...chat.getSnapshot().nodes.values()].find((node) => {
+              const candidate = node as ChatNode
+              return candidate.kind === 'user' && candidate.data.seq === seq
+            }) as ChatNode<'user'> | undefined
+            const draft = target === undefined
+              ? ''
+              : target.data.content.filter(part => part.type === 'text').map(part => part.text).join('')
+            // Stage the rewind: remember the target and refill the prompt so the
+            // user can review or edit it. Nothing commits yet — the next submit
+            // (Enter) commits the rewind and continues the conversation from here;
+            // clearing the draft or leaving the session discards it, so a cancel
+            // changes nothing.
+            pendingRewind.set(sessionId, seq)
+            ctx.conversation.input.for(binding.ctx).setDraft(draft)
+            // Register the commit hook once per session. On submit (Enter) it
+            // rewinds to the remembered target, then lets the prompt send so the
+            // conversation continues from there. A failing rewind cancels the
+            // submit (the prompt is not sent).
+            if (!rewindHookRegistered.has(sessionId)) {
+              rewindHookRegistered.add(sessionId)
+              ctx.conversation.input.for(binding.ctx).registerBeforeSubmit(() => {
+                const targetSeq = pendingRewind.get(sessionId)
+                if (targetSeq === undefined) return
+                return ctx.sessions.rewind({ sessionId, atSeq: targetSeq })
+                  .then(() => { pendingRewind.delete(sessionId) })
+                  .catch((err: unknown) => {
+                    pendingRewind.delete(sessionId)
+                    // Logged so a silent no-op is diagnosable; rethrow so the
+                    // submit is cancelled when the rewind cannot commit.
+                    console.error('[dsh] staged session.rewind failed', err)
+                    throw err
+                  })
+              })
+            }
           },
         }
       },

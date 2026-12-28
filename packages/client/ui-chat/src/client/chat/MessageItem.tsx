@@ -296,7 +296,7 @@ export function PendingSubmissionBubble({ submission, loadImage, renderFactorySl
 
 /** User and admitted-steering keyed Chat renderer. */
 export const UserMessageNodeView = memo(function UserMessageNodeView({
-  node, renderFactorySlot, loadImage, t,
+  node, renderFactorySlot, loadImage, t, rewindAt, rewindUnavailable,
 }: ChatNodeViewProps<'user' | 'steering'>) {
   const data = node.data
   return (
@@ -313,6 +313,9 @@ export const UserMessageNodeView = memo(function UserMessageNodeView({
           time={data.time}
           clock="start"
           className={css.actions}
+          {...node.kind === 'user'
+            ? { onRewind: () => { rewindAt(data.seq) }, rewindUnavailable }
+            : {}}
           t={t}
         />
       )}

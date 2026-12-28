@@ -4,9 +4,10 @@
  * Its checkpoint keeps scalar totals rather than the retained surface used
  * by measurement. Replacements ride the compact
  * seam's shadow-price protocol: the metering event immediately before a
- * surface `replace` (`compaction/summary` or `compaction/prune`) states the
- * heuristic price of the exact replaced range, so the fold keeps a running
- * total plus at most one pending claim and never retains per-node prices.
+ * surface `replace` (`compaction/summary`, `compaction/prune`, or
+ * `session/rewind`) states the heuristic price of the exact replaced range,
+ * so the fold keeps a running total plus at most one pending claim and never
+ * retains per-node prices.
  * The counts are exact by construction: producers derive them from the same
  * fixed estimator this module prices appends with. A replacement without an
  * armed claim folds with zero delta because bounded state cannot reconstruct
@@ -65,7 +66,8 @@ export function foldSurfaceProjection(
   claim: ShadowPriceClaim | undefined,
   event: SessionEvent,
 ): SurfaceTokensFold {
-  if (event.type === 'compaction/summary' || event.type === 'compaction/prune') {
+  if (event.type === 'compaction/summary' || event.type === 'compaction/prune'
+    || event.type === 'session/rewind') {
     const { shadowedRange, shadowedTokenCount } = event.data
     return {
       deltaTokens: 0,

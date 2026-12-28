@@ -1,4 +1,4 @@
-/** Session Controller fork boundaries, lineage, and inherited model routing. */
+﻿/** Session Controller fork boundaries, lineage, and inherited model routing. */
 
 import { describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
@@ -86,7 +86,10 @@ async function liveAgent(
       reason: { kind: 'aborted', reason: { kind: 'user' } },
     })
   }
-  await ctx.agents.register({ id: session.id, session, status: 'idle', ctx } as Agent)
+  await ctx.agents.register({
+    id: session.id, session, status: 'idle', ctx,
+    inbox: { nextTurn: [], nextStep: [] },
+  } as unknown as Agent)
   return session
 }
 
@@ -676,5 +679,68 @@ describe('sessions.fork', () => {
       reasoningEffort: 'high',
     })
     await ctx.fiber.dispose()
+  })
+})
+
+describe('session.rewind', () => {
+  it('rewinds an idle session to the first user turn without forking', async () => {
+    const ctx = await composed()
+    try {
+      const session = await liveAgent(ctx, 'rewind-source', 2)
+      const firstUser = session.snapshotEvents().find(event => event.type === 'user/message')
+      if (firstUser === undefined) throw new Error('missing first user message')
+      const response = await remote(ctx).rewind({ sessionId: session.id, atSeq: firstUser.seq })
+      if (!response.ok) throw response.error
+
+      const events = session.snapshotEvents()
+      const marker = events.find(event => event.type === 'session/rewind')
+      expect(marker).toMatchObject({ data: { targetSeq: firstUser.seq, targetTurn: 1 } })
+      const replacement = events.find(
+        (event): event is SessionEvent<'system/message'> =>
+          event.type === 'system/message' && event.surfaceOp !== 'append',
+      )
+      if (replacement === undefined) throw new Error('missing rewind replacement')
+      expect(replacement.data.message.content).toEqual([])
+      expect(session.surface.nodes).toEqual([replacement.seq])
+      expect(session.surface.nodes).not.toContain(firstUser.seq)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('rejects a non-user target and a session with pending input', async () => {
+    const ctx = await composed()
+    try {
+      const session = await liveAgent(ctx, 'rewind-rejections', 1)
+      const result = await remote(ctx).rewind({ sessionId: session.id, atSeq: session.seq })
+      expect(result.ok).toBe(false)
+      if (result.ok) return
+      expect(result.error.code).toBe('session/rewind-unavailable')
+
+      const agent = ctx.agents.get(session.id)
+      expect(agent).toBeDefined()
+      if (agent === undefined) return
+      (agent as unknown as { status: string }).status = 'running'
+      const busy = await remote(ctx).rewind({ sessionId: session.id, atSeq: 1 })
+      expect(busy.ok).toBe(false)
+      if (!busy.ok) expect(busy.error.code).toBe('session/rewind-unavailable')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('rejects a target turn that is still open', async () => {
+    const ctx = await composed()
+    try {
+      const session = await liveAgent(ctx, 'rewind-open', 1, 'open')
+      const openUser = session.snapshotEvents().find(event => event.type === 'user/message'
+        && event.data.content.some(part => part.type === 'text' && part.text === 'open prompt'))
+      if (openUser === undefined) throw new Error('missing open prompt')
+      const result = await remote(ctx).rewind({ sessionId: session.id, atSeq: openUser.seq })
+      expect(result.ok).toBe(false)
+      if (!result.ok) expect(result.error.code).toBe('session/rewind-unavailable')
+    } finally {
+      await ctx.fiber.dispose()
+    }
   })
 })

@@ -59,6 +59,8 @@ import type {
   SessionPromptValue,
   SessionRenameRequest,
   SessionRenameValue,
+  SessionRewindRequest,
+  SessionRewindValue,
   SessionSearchRequest,
   SessionSearchValue,
   SessionSelectModelRequest,
@@ -464,6 +466,16 @@ export class SessionController extends TypertRemoteService {
       }
     }
     return this.commands.fork(request)
+  }
+
+  /**
+   * Rewind one idle Session to an earlier user turn without forking it.
+   * @param request - Session identity and exact user-message event seq.
+   * @returns the durable rewind marker seq.
+   */
+  @Remote('rewind')
+  rewind(request: SessionRewindRequest): Promise<SessionRewindValue> {
+    return this.commands.rewind(request)
   }
 
   /**

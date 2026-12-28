@@ -311,7 +311,7 @@ export class TestSessions implements ISessions {
 
   /** Calls observed on the service-level face, newest last. */
   readonly calls: {
-    method: 'create' | 'refreshProjections' | 'refresh' | 'search' | 'fork' | 'delete'
+    method: 'create' | 'refreshProjections' | 'refresh' | 'search' | 'fork' | 'rewind' | 'delete'
     args: unknown[]
   }[] = []
 
@@ -680,6 +680,17 @@ export class TestSessions implements ISessions {
   fork(opts: Parameters<ISessions['fork']>[0]): Promise<SessionId> {
     this.calls.push({ method: 'fork', args: [opts] })
     return Promise.resolve(opts.sessionId)
+  }
+
+  /**
+   * Rewind test double: record the request and return its target seq as the
+   * marker identity without mutating fixture history.
+   * @param opts - session id and target user-message seq.
+   * @returns the requested seq.
+   */
+  rewind(opts: Parameters<ISessions['rewind']>[0]): Promise<number> {
+    this.calls.push({ method: 'rewind', args: [opts] })
+    return Promise.resolve(opts.atSeq)
   }
 
   /**

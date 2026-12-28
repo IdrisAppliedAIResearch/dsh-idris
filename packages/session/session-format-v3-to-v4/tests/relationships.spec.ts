@@ -216,3 +216,36 @@ describe('V4 protected system surface and malformed relationship inputs', () => 
     expect(() => reopen(inherited, 5, true)).toThrow(/does not match the open turn/)
   })
 })
+
+describe('V4 rewind tombstones', () => {
+  const systemHead = (): Row => ({ ...row('system/message', { turn: 1, step: 1, message: { id: 'system', role: 'system', source: { kind: 'system-prompt' }, content: [{ type: 'text', text: 'system' }] } }), surfaceOp: 'append' })
+  const marker = (): Row => row('session/rewind', { targetSeq: 3, targetTurn: 1, shadowedRange: { start: 3, end: 4 }, shadowedSeqs: [3, 4], shadowedTokenCount: 2 })
+  const tombstone = (turn = 1, step = 1): Row => ({
+    ...row('system/message', { turn, step, message: { id: 'rewound', role: 'system', source: { kind: 'system-prompt' }, content: [] } }),
+    surfaceOp: { op: 'replace', startSeq: 3, endSeq: 4 }, sourceEventSeqs: [5, 3, 4],
+  })
+  const rewound = (): Row[] => [...begin(), systemHead(), input(), assistant([]), ...end(), marker(), tombstone()]
+
+  it('reopens a completed Turn rewound between Turns and retains only the prefix surface', () => {
+    const restored = reopen(rewound())
+    expect(restored.messages.map(message => message.role)).toEqual(['system'])
+  })
+
+  it('accepts a continued conversation after the rewind marker', () => {
+    const rows = [
+      ...rewound(),
+      row('turn/start', { turn: 2 }), row('step/start', { turn: 2, step: 1 }), input(),
+      row('step/end', { turn: 2, step: 1 }), row('turn/end', { turn: 2, reason: { kind: 'completed' } }),
+    ]
+    const restored = reopen(rows)
+    expect(restored.messages.map(message => message.role)).toEqual(['system', 'user'])
+  })
+
+  it.each([
+    ['system/message appended outside an open step', [...begin(), systemHead(), input(), ...end(), systemHead()]],
+    ['replacement turn coordinate missing', [...begin(), systemHead(), input(), assistant([]), ...end(), marker(), tombstone('1' as unknown as number, 1)]],
+    ['replacement step coordinate negative', [...begin(), systemHead(), input(), assistant([]), ...end(), marker(), tombstone(1, -1)]],
+  ])('still rejects %s', (_name, rows) => {
+    expect(() => reopen(rows)).toThrow()
+  })
+})

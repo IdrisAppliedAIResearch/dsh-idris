@@ -197,6 +197,37 @@ export function validateSessionEventData(
       }
     }
   }
+  if (event.type === 'session/rewind') {
+    if (!isRecord(data)) throw new Error(`${subject} data must be an object`)
+    const targetSeq = data['targetSeq']
+    const targetTurn = data['targetTurn']
+    const range = data['shadowedRange']
+    const shadowedSeqs = data['shadowedSeqs']
+    const tokenCount = data['shadowedTokenCount']
+    if (!isEventSeq(targetSeq)) throw new Error(`${subject} targetSeq must be a non-negative safe integer`)
+    if (typeof targetTurn !== 'number' || !Number.isSafeInteger(targetTurn) || targetTurn < 0) {
+      throw new Error(`${subject} targetTurn must be a non-negative safe integer`)
+    }
+    if (!isRecord(range) || !isEventSeq(range['start']) || !isEventSeq(range['end'])) {
+      throw new Error(`${subject} shadowedRange must contain non-negative safe start and end seqs`)
+    }
+    if (range['start'] > range['end'] || targetSeq < range['start'] || targetSeq > range['end']) {
+      throw new Error(`${subject} targetSeq must lie inside shadowedRange`)
+    }
+    if (!Array.isArray(shadowedSeqs) || shadowedSeqs.length === 0
+      || !shadowedSeqs.every(seq => isEventSeq(seq))) {
+      throw new Error(`${subject} shadowedSeqs must be a nonempty array of event seqs`)
+    }
+    if (new Set(shadowedSeqs).size !== shadowedSeqs.length) {
+      throw new Error(`${subject} shadowedSeqs must not contain duplicates`)
+    }
+    if (!shadowedSeqs.includes(targetSeq)) {
+      throw new Error(`${subject} shadowedSeqs must include targetSeq`)
+    }
+    if (typeof tokenCount !== 'number' || !Number.isSafeInteger(tokenCount) || tokenCount < 0) {
+      throw new Error(`${subject} shadowedTokenCount must be a non-negative safe integer`)
+    }
+  }
   if (event.type === 'request/header') {
     if (!isRecord(data)) throw new Error(`${subject} data must be an object`)
     const header = data['header']

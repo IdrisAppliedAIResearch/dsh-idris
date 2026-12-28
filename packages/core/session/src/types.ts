@@ -402,6 +402,27 @@ export interface SessionEventMap {
    */
   'request/context': RequestContext
   /**
+   * Records a user-requested rewind to an earlier user turn. Log-only: the
+   * immediately following surface replacement shadows the named range, while
+   * this event retains the selected turn and the exact shadowed surface nodes
+   * for transcript rendering and token accounting.
+   *
+   * `shadowedRange.start` is the first surface node of the target turn (which
+   * may precede `targetSeq` when runtime context entered the turn first).
+   */
+  'session/rewind': {
+    /** The user message the rewind targets. */
+    targetSeq: SessionSeq
+    /** Turn owning the target user message. */
+    targetTurn: number
+    /** Inclusive surface-node range replaced by the adjacent replacement. */
+    shadowedRange: { start: SessionSeq; end: SessionSeq }
+    /** Every surface node removed by the replacement, in surface order. */
+    shadowedSeqs: SessionSeq[]
+    /** Heuristic price of the removed range under the fixed estimator. */
+    shadowedTokenCount: number
+  }
+  /**
    * Separates inherited or restored history from later lifecycle-owned work.
    * This log-only marker need not be at {@link Session.firstLiveSeq}: a fork
    * seed can already contain its tagged marker and child-owned synthetic

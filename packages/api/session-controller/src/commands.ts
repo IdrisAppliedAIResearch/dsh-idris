@@ -12,7 +12,7 @@ import type {
 import type { FileUploadReceiptId } from '@deepseek-ai/dsh-client-file-upload/types'
 import type {} from '@deepseek-ai/dsh-client-file-upload'
 import {
-  ReasoningEffortId, assistantStreamChunks, createUserMessage, freezeMessage,
+  ReasoningEffortId, assistantStreamChunks, createSystemMessage, createUserMessage, freezeMessage,
 } from '@deepseek-ai/dsh-llm'
 import type { MessageSource } from '@deepseek-ai/dsh-llm'
 import { buildForkSeed } from '@deepseek-ai/dsh-session/fork'
@@ -21,6 +21,7 @@ import type { SessionEvent, SessionHeader, SessionId, UserMessage } from '@deeps
 import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
 import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
 import { SessionTitleInvalidError } from '@deepseek-ai/dsh-session-title'
+import { estimateMessage } from '@deepseek-ai/dsh-token-meter/estimate'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import type { Workspace } from '@deepseek-ai/dsh-workspace'
@@ -50,6 +51,8 @@ import type {
   SessionPromptValue,
   SessionRenameRequest,
   SessionRenameValue,
+  SessionRewindRequest,
+  SessionRewindValue,
   SessionSelectModelRequest,
   SessionSelectModelValue,
   SessionUpdateQueueRequest,
@@ -392,6 +395,134 @@ export class SessionCommandController {
       }
     }
     return { sessionId: childId }
+  }
+
+  /**
+   * Rewind one idle Session to an earlier user turn. The log stays append-only:
+   * a `session/rewind` marker records the selected turn, then an empty system
+   * node replaces the turn's surface tail so the next request sees only the
+   * retained prefix. The marker and replacement are adjacent because the
+   * token-meter folds their shadow price together.
+   * @param request - Session identity and exact user-message event seq.
+   * @returns the durable marker seq.
+   */
+  async rewind(request: SessionRewindRequest): Promise<SessionRewindValue> {
+    let targetSeq: SessionSeq
+    try {
+      targetSeq = SessionSeq(request.atSeq)
+    } catch {
+      throw new RemoteError('gateway/bad-request', 'atSeq must be a non-negative safe integer', {})
+    }
+    const found = await this.agents.resolveAgent(request.sessionId)
+    if ('error' in found) throw found.error
+    const { agent } = found
+    if (agent.status === 'running' || agent.inbox.nextTurn.length > 0 || agent.inbox.nextStep.length > 0) {
+      throw new RemoteError(
+        'session/rewind-unavailable',
+        `session "${request.sessionId}" must be idle with no pending input before rewinding`,
+        { sessionId: request.sessionId },
+      )
+    }
+    // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
+    const events = agent.session.snapshotEvents()
+    const target = events[targetSeq]
+    if (target?.seq !== targetSeq || target.type !== 'user/message'
+      || target.surfaceOp !== 'append' || target.data.source.kind !== 'user') {
+      throw new RemoteError(
+        'session/rewind-unavailable',
+        `event ${String(request.atSeq)} is not a user message that can be rewound to`,
+        { sessionId: request.sessionId },
+      )
+    }
+    const surfaceNodes = agent.session.surface.nodes
+    if (!surfaceNodes.includes(targetSeq)) {
+      throw new RemoteError(
+        'session/rewind-unavailable',
+        `event ${String(request.atSeq)} is no longer on the model-visible surface`,
+        { sessionId: request.sessionId },
+      )
+    }
+    const turnStart = events.findLast(
+      (event): event is SessionEvent<'turn/start'> =>
+        event.seq <= targetSeq && event.type === 'turn/start',
+    )
+    if (turnStart === undefined) {
+      throw new RemoteError(
+        'session/rewind-unavailable',
+        `event ${String(request.atSeq)} has no preceding turn boundary`,
+        { sessionId: request.sessionId },
+      )
+    }
+    const turn = turnStart.data.turn
+    const beforeTarget = events.slice(turnStart.seq + 1, targetSeq)
+    if (beforeTarget.some(event => event.type === 'assistant/message' || event.type === 'tool/result'
+      || (event.type === 'user/message' && event.surfaceOp === 'append' && event.data.source.kind === 'user'))) {
+      throw new RemoteError(
+        'session/rewind-unavailable',
+        `event ${String(request.atSeq)} is not the first user message of its turn`,
+        { sessionId: request.sessionId },
+      )
+    }
+    const turnEnd = events.find(
+      (event): event is SessionEvent<'turn/end'> =>
+        event.seq > targetSeq && event.type === 'turn/end' && event.data.turn === turn,
+    )
+    if (turnEnd === undefined) {
+      throw new RemoteError(
+        'session/rewind-unavailable',
+        `turn ${String(turn)} is still open; rewind requires a completed turn`,
+        { sessionId: request.sessionId },
+      )
+    }
+    const targetIndex = surfaceNodes.indexOf(targetSeq)
+    let startIndex = targetIndex
+    while (startIndex > 0) {
+      const previousSeq = surfaceNodes[startIndex - 1]
+      if (previousSeq === undefined) break
+      const previous = events[previousSeq]
+      if (previous === undefined || previous.seq < turnStart.seq || previous.surfaceOp !== 'append') break
+      // Node 0 holds the session system prompt; a rewind keeps it and starts
+      // at the first turn-owned context/user node after it.
+      if (startIndex - 1 === 0 && previous.type === 'system/message') break
+      startIndex -= 1
+    }
+    const startSeq = surfaceNodes[startIndex]
+    const endSeq = surfaceNodes.at(-1)
+    if (startSeq === undefined || endSeq === undefined) {
+      throw new RemoteError(
+        'session/rewind-unavailable',
+        `surface range for event ${String(request.atSeq)} is unavailable`,
+        { sessionId: request.sessionId },
+      )
+    }
+    const shadowedSeqs = surfaceNodes.slice(startIndex)
+    let shadowedTokenCount = 0
+    for (const seq of shadowedSeqs) {
+      const event = events[seq]
+      if (event === undefined) continue
+      const message = agent.session.deriveEventMessage(event)
+      if (message !== null) shadowedTokenCount += estimateMessage(message)
+    }
+    const marker = agent.session.append('session/rewind', {
+      targetSeq,
+      targetTurn: turn,
+      shadowedRange: { start: startSeq, end: endSeq },
+      shadowedSeqs: [...shadowedSeqs],
+      shadowedTokenCount,
+    })
+    const stepStart = events.findLast(
+      (event): event is SessionEvent<'step/start'> =>
+        event.seq <= targetSeq && event.type === 'step/start' && event.data.turn === turn,
+    )
+    agent.session.append('system/message', {
+      turn,
+      step: stepStart?.data.step ?? 1,
+      message: createSystemMessage(''),
+    }, {
+      surfaceOp: { op: 'replace', startSeq, endSeq },
+      sourceEventSeqs: [marker.seq, ...shadowedSeqs],
+    })
+    return { rewoundSeq: marker.seq }
   }
 
   /**

@@ -141,6 +141,16 @@ export interface ISessions {
     allowMigration?: boolean
   }): Promise<SessionId>
   /**
+   * Rewind one idle session to an exact earlier user turn in place.
+   * @param opts - session id and the exact user-message event seq.
+   * @returns the durable `session/rewind` marker seq.
+   * @throws when the target is unavailable or the session is not idle.
+   */
+  rewind(opts: {
+    sessionId: SessionId
+    atSeq: number
+  }): Promise<number>
+  /**
    * Delete one stored Session and every generation of its log on the Host.
    * A Session that still has running work is refused unless `stopActivity`
    * asks the Host to stop it first; the busy refusal's `rpcError` details

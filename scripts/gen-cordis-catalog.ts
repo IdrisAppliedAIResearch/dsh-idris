@@ -415,6 +415,8 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   SessionFollowRequest: 'session.md',
   SessionForkRequest: 'session.md',
   SessionForkValue: 'session.md',
+  SessionRewindRequest: 'session.md',
+  SessionRewindValue: 'session.md',
   SessionId: 'core.md',
   SessionLogOffset: 'session.md',
   SessionSeq: 'session.md',

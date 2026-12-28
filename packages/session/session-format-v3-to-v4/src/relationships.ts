@@ -266,7 +266,14 @@ class Relationships {
   accept(event: SessionFormatEvent): void {
     if (!this.knownEventTypes.has(event.type) || !RELATIONSHIP_TYPES.has(event.type)) return
     const data = record(event.data, event.type)
-    if (STEP_EVENT_TYPES.has(event.type)) this.requireStep(event, data)
+    if (event.type === 'system/message' && event['surfaceOp'] !== 'append') {
+      // A committed rewind appends its empty replacement system/message right
+      // after the marker, between Turns: its coordinates name the rewound Turn
+      // for provenance and token-meter folding, so they carry no open-step
+      // membership. Only appended system prompts must land inside an open step.
+      sessionFormatCount(data['turn'], 'system/message replacement turn')
+      sessionFormatCount(data['step'], 'system/message replacement step')
+    } else if (STEP_EVENT_TYPES.has(event.type)) this.requireStep(event, data)
     if (event.type.startsWith('turn/') && this.compaction !== undefined && !this.orphanCompactions.has(this.compaction.seq)) {
       throw new SessionFormatError(`${event.type} crosses an open compaction`)
     }

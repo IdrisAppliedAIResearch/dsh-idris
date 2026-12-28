@@ -38,9 +38,9 @@ const systemNodeSchema = z.object({
 }).strict()
 
 /**
- * Shadow price armed by the `compaction/summary` or `compaction/prune` event
- * immediately before a replacement: the replaced range, its heuristic price,
- * and the surviving system prompts inside it.
+ * Shadow price armed by the `compaction/summary`, `compaction/prune`, or
+ * `session/rewind` event immediately before a replacement: the replaced
+ * range, its heuristic price, and the surviving system prompts inside it.
  */
 const claimSchema = z.object({
   start: sessionSeq,
@@ -74,7 +74,7 @@ interface SurfaceTotals {
  * @param tokens - the event message's heuristic price.
  * @returns the system prompts and surface total after the event.
  * @throws when a metered replacement names another range than its claim, or
- *   puts a system message in place of a metered range.
+ *   puts a nonempty system message in place of a metered range.
  */
 function placeSurfaceEvent(
   state: ContextBreakdownState,
@@ -95,15 +95,25 @@ function placeSurfaceEvent(
         + ` (armed claim covers ${claim.start}-${claim.end})`,
       )
     }
-    if (isSystem) {
-      throw new Error(
-        `context breakdown: replace at seq ${event.seq} puts a system message in place of a metered range;`
-        + ' its order among the surviving system prompts is unknown',
-      )
-    }
     const shadowed = new Set<number>(claim.systemSeqs)
+    const surviving = state.systems.filter(system => !shadowed.has(system.seq))
+    if (isSystem) {
+      // A rewind replaces a tail range with a dormant empty system node. Its
+      // zero price keeps the surface total exact, and appending it preserves
+      // the positional rule that a later system prompt follows every survivor.
+      if (tokens !== 0) {
+        throw new Error(
+          `context breakdown: replace at seq ${event.seq} puts a nonempty system message in place of a metered range;`
+          + ' its order among the surviving system prompts is unknown',
+        )
+      }
+      return {
+        systems: [...surviving, node],
+        surfaceTokens: state.surfaceTokens + tokens - claim.tokens,
+      }
+    }
     return {
-      systems: state.systems.filter(system => !shadowed.has(system.seq)),
+      systems: surviving,
       surfaceTokens: state.surfaceTokens + tokens - claim.tokens,
     }
   }
@@ -142,10 +152,12 @@ function withoutClaim(state: ContextBreakdownState): ContextBreakdownState {
  * Context composition with the last nonempty surviving system in surface
  * order classified as system tokens; all other visible prices are messages.
  * Appends add their price; a replacement subtracts the shadow price of the
- * adjacent `compaction/summary` or `compaction/prune` event, whose
- * `shadowedSeqs` also name the system prompts it removes, and a system-prompt
- * rewrite subtracts the retained price of the system node it replaces. Tools
- * are priced from the latest request header. No route pricing applies.
+ * adjacent `compaction/summary`, `compaction/prune`, or `session/rewind`
+ * event, whose `shadowedSeqs` also name the system prompts it removes, and a
+ * system-prompt rewrite subtracts the retained price of the system node it
+ * replaces. A rewind's dormant empty system node is retained at zero price so
+ * a later system prompt still follows every surviving system. Tools are
+ * priced from the latest request header. No route pricing applies.
  */
 export const contextBreakdownProjectionDefinition = {
   key: 'contextBreakdown',
@@ -157,7 +169,8 @@ export const contextBreakdownProjectionDefinition = {
     breakdown: { systemTokens: 0, toolsTokens: 0, messageTokens: 0 },
   }),
   apply: (state, event) => {
-    if (event.type === 'compaction/summary' || event.type === 'compaction/prune') {
+    if (event.type === 'compaction/summary' || event.type === 'compaction/prune'
+      || event.type === 'session/rewind') {
       const shadowed = new Set<number>(event.data.shadowedSeqs)
       return {
         ...state,

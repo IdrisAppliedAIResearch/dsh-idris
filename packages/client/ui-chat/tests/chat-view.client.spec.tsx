@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useEffect, useMemo } from 'react'
 import type {
-  AssistantMessageNode, ChatFlowHookContext, ChatFlowOwnerProps, ChatFlowSlotProps,
+  AssistantMessageNode, ChatConversationViewNode, ChatFlowHookContext, ChatFlowOwnerProps, ChatFlowSlotProps,
   ChatNode, ChatNodeHookContext, ChatNodeOwnerProps, ChatSnapshot,
   ChatViewSlotProps, CommandNode, CompactionSummaryNode, ContextMessageNode, ConversationNode,
   LegacyConversationSlice, ModelRetryNode, StartedToolCall, SteeringMessageNode,
@@ -413,6 +413,7 @@ function makeHarness(
     read: () => savedScroll,
   }
   const forkAt = vi.fn()
+  const rewindAt = vi.fn()
   // Rows and the harness must observe the same chat-store instance.
   const chat = createChatStore().create()
   const transcriptView = createSnapshotStore<TranscriptViewMode>('compact')
@@ -512,6 +513,7 @@ function makeHarness(
     loadImage: vi.fn(() => Promise.reject(new Error('not used'))),
     chatScroll,
     forkAt,
+    rewindAt,
     // Absent-service default; mention tests override with a real resolver.
     fileMentions: () => undefined,
     t,
@@ -538,7 +540,7 @@ function makeHarness(
     set, setSession: session.set, setChat: chatSource.set, ChatView, props,
     openFile, openUserFile, loadOlder, loadThrough, openView,
     setOutline: (value: unknown) => { outlineValue = value },
-    chatScroll, forkAt, toolOwners,
+    chatScroll, forkAt, rewindAt, toolOwners,
     setPerformanceUsage: (mode: 'compact' | 'detailed') => { performanceUsage.set(mode) },
     setGrouped: (value: ConversationGroupedView<ProcessGroupData> | undefined) => {
       grouped = value
@@ -735,6 +737,56 @@ describe('Chat node rendering', () => {
 })
 
 describe('ChatView', () => {
+  it('hides the target Turn and every later Node after a rewind marker', () => {
+    const base = chatSnapshotFixture({
+      nodes: [
+        userInTurn(1, 'question', 1), assistant(2, 'answer', 1),
+        userInTurn(4, 'later question', 2), assistant(5, 'later answer', 2),
+      ],
+      turnEnds: new Map([[1, 3], [2, 6]]),
+    })
+    const targetTurn = base.timeline.turns.get(1)
+    if (targetTurn === undefined) throw new Error('missing target turn')
+    const marker: ChatConversationViewNode = {
+      key: 'rewind', id: 'rewind', kind: 'rewind', target: 'chat', anchorSeq: 10,
+      location: { kind: 'turn', turn: targetTurn }, visibility: 'hidden',
+      data: { startSeq: 1, targetTurn: 1 },
+    }
+    const snapshot = new ChatSnapshotBuilder().replace({
+      nodes: [...base.nodes.values(), marker], timeline: base.timeline,
+    })
+    const [firstKey, , laterKey] = base.nodes.values().map(node => node.key)
+    if (firstKey === undefined || laterKey === undefined) throw new Error('missing fixture nodes')
+    expect(snapshot.nodes.get('rewind')?.visibility).toBe('hidden')
+    expect(snapshot.nodes.get(firstKey)).toBeUndefined()
+    expect(snapshot.nodes.get(laterKey)).toBeUndefined()
+    expect(snapshot.order).not.toContain(firstKey)
+  })
+
+  it('rewinds from a closed user row', () => {
+    const snapshot = chatSnapshotFixture({
+      nodes: [userInTurn(1, 'question', 1), assistant(2, 'answer', 1)],
+      turnEnds: new Map([[1, 3]]),
+    })
+    const h = makeHarness({}, {}, snapshot)
+    const view = render(<h.ChatView {...h.props} />)
+    fireEvent.click(view.getByRole('button', { name: h.props.t('message.rewind') }))
+    expect(h.rewindAt).toHaveBeenCalledWith(1)
+  })
+
+  it('keeps rewind visible but unavailable while the session runs', () => {
+    const snapshot = chatSnapshotFixture({
+      nodes: [userInTurn(1, 'question', 1), assistant(2, 'answer', 1)],
+      turnEnds: new Map([[1, 3]]),
+    })
+    const h = makeHarness({}, { running: true }, snapshot)
+    const view = render(<h.ChatView {...h.props} />)
+    const button = view.getByRole('button', { name: h.props.t('message.rewind') })
+    expect(button.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.click(button)
+    expect(h.rewindAt).not.toHaveBeenCalled()
+  })
+
   it('renders only referenced Nodes without deleting unreferenced Node data', () => {
     const snapshot = chatSnapshotFixture({ nodes: [user(1, 'included'), user(2, 'omitted')] })
     const h = makeHarness({}, {}, snapshot)

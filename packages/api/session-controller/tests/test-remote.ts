@@ -59,6 +59,8 @@ import type {
   SessionPromptValue,
   SessionRenameRequest,
   SessionRenameValue,
+  SessionRewindRequest,
+  SessionRewindValue,
   SessionSearchRequest,
   SessionSearchValue,
   SessionSelectModelRequest,
@@ -82,6 +84,7 @@ export interface TestSessionRemote {
   rename(request: SessionRenameRequest): Promise<RemoteResult<SessionRenameValue>>
   delete(request: SessionDeleteRequest): Promise<RemoteResult<SessionDeleteValue>>
   fork(request: SessionForkRequest): Promise<RemoteResult<SessionForkValue>>
+  rewind(request: SessionRewindRequest): Promise<RemoteResult<SessionRewindValue>>
   prompt(request: SessionPromptRequest, signal?: AbortSignal): Promise<RemoteResult<SessionPromptValue>>
   attachment(request: SessionAttachmentRequest): Promise<RemoteResult<SessionAttachmentValue>>
   updateQueue(request: SessionUpdateQueueRequest): Promise<RemoteResult<SessionUpdateQueueValue>>
@@ -371,6 +374,7 @@ export function createSessionTestRemote(
     rename: request => remoteResult(() => direct.rename(request)),
     delete: request => remoteResult(() => direct.delete(request)),
     fork: request => remoteResult(() => direct.fork(request)),
+    rewind: request => remoteResult(() => direct.rewind(request)),
     prompt: (request, signal = new AbortController().signal) => remoteResult(
       () => direct.prompt(request, signal),
       signal,

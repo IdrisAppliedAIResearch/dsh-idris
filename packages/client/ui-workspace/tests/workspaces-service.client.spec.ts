@@ -160,6 +160,7 @@ class FakeSessions implements ISessions {
     this.retained.findLast(item => item.reference.sessionId === sessionId
       && item.release.mock.calls.length === 0)?.reference.binding)
   readonly delete = vi.fn<ISessions['delete']>(async () => undefined)
+  readonly rewind = vi.fn<ISessions['rewind']>(async () => 1)
   declare readonly using: ISessions['using']
   declare readonly retainInfo: ISessions['retainInfo']
   declare readonly searchResultLimit: ISessions['searchResultLimit']

@@ -196,6 +196,14 @@ export interface SessionInput extends InputTarget {
    */
   submit(mode?: InputSubmitMode, source?: 'click' | 'enter'): void
   /**
+   * Register a hook that runs (in order) before a submit is committed. Lets a
+   * session-scoped owner commit work ahead of the prompt (e.g. a staged
+   * session rewind that fills the draft, then commits on Enter). A rejecting
+   * hook cancels the submit; hooks run in call order.
+   * @returns an unsubscribe (idempotent).
+   */
+  registerBeforeSubmit(hook: (submission: MessageSubmission) => Promise<void> | void): () => void
+  /**
    * Surface a notice outside the machine's own effect stream: detached
    * command results and business notifications render through here.
    * Session-routed — resolving the facade via SessionInputResolver.for(actx) lands

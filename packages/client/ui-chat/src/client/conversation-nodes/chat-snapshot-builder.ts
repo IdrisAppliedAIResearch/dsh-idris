@@ -519,6 +519,49 @@ function presentationPosition(
  * @param nodes - currently materialized Chat Nodes.
  * @returns visible Nodes in presentation order.
  */
+function rewindBoundaries(
+  nodes: readonly ChatConversationViewNode[],
+): ChatNode<'rewind'>[] {
+  const markers: ChatNode<'rewind'>[] = []
+  for (const node of nodes) {
+    if (node.kind === 'rewind') markers.push(node as ChatNode<'rewind'>)
+  }
+  return markers
+}
+
+/**
+ * Hide the selected Turn and the Nodes the rewind shadowed from the transcript
+ * while retaining the hidden boundaries themselves. The durable log is
+ * append-only: a rewind shadows exactly the Nodes anchored in its own window,
+ * from the first removed surface Node up to the marker event. Every Node
+ * anchored at or after a marker committed later — the continued conversation —
+ * stays visible. Turn matching also removes the Turn-opening request-prompt
+ * card anchored before the selected user message. Each marker applies its own
+ * window so pagination never re-reveals an older rewind's shadowed Nodes.
+ */
+function applyRewindBoundaries(
+  nodes: readonly ChatConversationViewNode[],
+  markers: readonly ChatNode<'rewind'>[],
+): ChatConversationViewNode[] {
+  if (markers.length === 0) return [...nodes]
+  const markerKeys = new Set(markers.map(marker => marker.key))
+  return nodes.filter((node) => {
+    if (markerKeys.has(node.key)) return true
+    for (const marker of markers) {
+      if (node.anchorSeq >= marker.data.startSeq && node.anchorSeq < marker.anchorSeq) return false
+      if (node.anchorSeq < marker.anchorSeq
+        && locationCoordinates(node.location).turn === marker.data.targetTurn) return false
+    }
+    return true
+  })
+}
+
+/**
+ * Sort visible Chat nodes into transcript order, folding turn-process
+ * presentations by anchor and rank.
+ * @param nodes - projected view Nodes.
+ * @returns a new array in display order.
+ */
 export function orderedVisibleChatNodes(
   nodes: readonly ChatConversationViewNode[],
 ): ChatConversationViewNode[] {
@@ -1111,7 +1154,8 @@ export class ChatSnapshotBuilder implements ConversationViewBuilder<ChatConversa
     readonly nodes: readonly ChatConversationViewNode[]
     readonly timeline: ConversationTimelineSnapshot
   }): ChatSnapshot {
-    const nodes = this.skillNames.replace(this.referenceLabels.replace(input.nodes))
+    const projected = this.skillNames.replace(this.referenceLabels.replace(input.nodes))
+    const nodes = applyRewindBoundaries(projected, rewindBoundaries(projected))
     this.store.replace(nodes)
     this.order = orderedVisibleChatNodes(nodes).map(node => node.key)
     this.locations.rebuild(this.order, this.store)
@@ -1136,7 +1180,14 @@ export class ChatSnapshotBuilder implements ConversationViewBuilder<ChatConversa
     readonly timeline: ConversationTimelineSnapshot
     readonly changedTurns?: readonly number[]
   }): ChatSnapshot {
-    const upserts = this.skillNames.apply(this.referenceLabels.apply(input.upserts, this.store), this.store)
+    const projected = this.skillNames.apply(this.referenceLabels.apply(input.upserts, this.store), this.store)
+    const boundaries = rewindBoundaries([...this.store.values(), ...projected])
+    const upserts = applyRewindBoundaries(projected, boundaries)
+    if (projected.some(node => node.kind === 'rewind')) {
+      const merged = new Map(this.store.values().map(node => [node.key, node]))
+      for (const node of upserts) merged.set(node.key, node)
+      return this.replace({ nodes: [...merged.values()], timeline: input.timeline })
+    }
     const processTurns = new Set<number>()
     let structural = false
     const contentOnly: ChatConversationViewNode[] = []

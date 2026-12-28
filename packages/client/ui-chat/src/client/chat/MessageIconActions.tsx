@@ -3,7 +3,8 @@
 
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import {
-  IconBranchOutlineRegular, IconCheckOutlineRegular, IconCopyOutlineRegular, Tooltip, writeClipboard,
+  IconBranchOutlineRegular, IconCheckOutlineRegular, IconCopyOutlineRegular, IconRewindOutlineRegular,
+  Tooltip, writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ChatViewSlotProps } from '../contract/slots.ts'
 import { formatMessageClock } from './message-chrome.ts'
@@ -21,6 +22,10 @@ export interface MessageIconActionsProps {
   onBranch?: (() => void) | undefined
   /** The message is not a completed transcript tail, so branch stays visible but unavailable. */
   branchUnavailable?: boolean | undefined
+  /** Rewind the session to this user message; omission hides the rewind action. */
+  onRewind?: (() => void) | undefined
+  /** The session is active or has pending input, so rewind stays visible but unavailable. */
+  rewindUnavailable?: boolean | undefined
   /** Parent layout class composed onto the actions row. */
   className?: string | undefined
   /**
@@ -43,11 +48,12 @@ export interface MessageIconActionsProps {
  * @returns The actions row element.
  */
 export function MessageIconActions({
-  text, time, clock, onBranch, branchUnavailable = false, className,
+  text, time, clock, onBranch, branchUnavailable = false, onRewind, rewindUnavailable = false, className,
   extraActions, usageAction, t,
 }: MessageIconActionsProps) {
   const day = useCalendarDay()
   const reasonId = useId()
+  const rewindReasonId = useId()
   // Same success chrome as CodeBlock: a short check swap after the write,
   // gated so re-clicks during the window neither re-copy nor stack timers.
   const [copied, setCopied] = useState(false)
@@ -87,6 +93,25 @@ export function MessageIconActions({
           {copied ? <IconCheckOutlineRegular /> : <IconCopyOutlineRegular />}
         </button>
       </Tooltip>
+      {onRewind !== undefined && (
+        <Tooltip label={rewindUnavailable ? t('message.rewindUnavailable') : t('message.rewind')} side="bottom" openOnClick={rewindUnavailable}>
+          {/* Native disabled buttons do not deliver the hover/focus events Tooltip needs. */}
+          <button
+            type="button"
+            className={css.action}
+            aria-label={t('message.rewind')}
+            aria-disabled={rewindUnavailable || undefined}
+            aria-describedby={rewindUnavailable ? rewindReasonId : undefined}
+            data-unavailable={rewindUnavailable || undefined}
+            onClick={rewindUnavailable ? undefined : onRewind}
+          >
+            <IconRewindOutlineRegular />
+          </button>
+        </Tooltip>
+      )}
+      {onRewind !== undefined && rewindUnavailable && (
+        <span id={rewindReasonId} className={css.visuallyHidden}>{t('message.rewindUnavailable')}</span>
+      )}
       {extraActions}
       {onBranch !== undefined && (
         <Tooltip label={branchUnavailable ? t('message.branchUnavailable') : t('message.branch')} side="bottom">

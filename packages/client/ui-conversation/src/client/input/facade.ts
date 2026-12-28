@@ -143,6 +143,8 @@ export class SessionInputShell implements SessionInput {
   }
   private rev = 0
   private readonly unregister: () => void
+  /** Pre-submit hooks (e.g. a staged rewind commit); run in order before a submit proceeds. */
+  private readonly beforeSubmitHooks = new Set<(submission: MessageSubmission) => Promise<void> | void>()
   private noticeSeq = 0
   private lastPublishedDraft: DraftSnapshot | undefined
   private draftSnapshotCache: { revision: number; value: DraftSnapshot } | undefined
@@ -384,10 +386,21 @@ export class SessionInputShell implements SessionInput {
   }
 
   /**
+   * Register a pre-submit hook (see {@link SessionInput.registerBeforeSubmit}).
+   * Hooks run in registration order before a submit is committed; a rejecting
+   * hook cancels the submit.
+   */
+  registerBeforeSubmit(hook: (submission: MessageSubmission) => Promise<void> | void): () => void {
+    this.beforeSubmitHooks.add(hook)
+    return () => { this.beforeSubmitHooks.delete(hook) }
+  }
+
+  /**
    * Enter adjudication + submit transaction + default sink. Effects fan out
    * from the machine; this method only feeds the event. Lock entry
    * (adjudicating/submitting) force-closes the transient layers: the popup
-   * dismisses and the menu tracks frozen.
+   * dismisses and the menu tracks frozen. Pre-submit hooks (e.g. a staged
+   * session rewind commit) run first; a rejecting hook cancels the submit.
    */
   submit(mode: InputSubmitMode = 'queue', source?: 'click' | 'enter'): void {
     if (this.disposed) return
@@ -399,6 +412,24 @@ export class SessionInputShell implements SessionInput {
     const submission: MessageSubmission = Object.freeze({
       timestamp, mode, ...source === undefined ? {} : { source }, ...state === undefined ? {} : { state },
     })
+    const hooks = [...this.beforeSubmitHooks]
+    if (hooks.length === 0) { this.performSubmit(mode, submission, this.projection.clipboardText); return }
+    // The draft is captured here, before any hook runs: a hook may rebind the
+    // Session (a committed rewind does exactly that), and the rebind resets the
+    // input machine — reading the text afterwards would submit an empty prompt.
+    const draft = this.projection.clipboardText
+    void (async () => {
+      for (const hook of hooks) {
+        if (this.disposed) return
+        try { await hook(submission) } catch { return }
+      }
+      if (this.disposed) return
+      this.performSubmit(mode, submission, draft)
+    })()
+  }
+
+  /** The submit body (attachment-only path, claimed pre-gate, dispatch), run after pre-submit hooks. */
+  private performSubmit(mode: InputSubmitMode, submission: MessageSubmission, draft: string = this.projection.clipboardText): void {
     if (this.snapshot.draft.trim() === '' && this.attachmentIds.length > 0) {
       if (this.snapshot.phase === 'plain') {
         const attachmentIds = [...this.attachmentIds]
@@ -430,7 +461,7 @@ export class SessionInputShell implements SessionInput {
       this.notify('error', this.deps.commandAttachments.unsupportedNotice(before.claim?.token ?? before.draft))
       return
     }
-    this.dispatchRun({ type: 'enter', mode, draft: this.projection.clipboardText, submission })
+    this.dispatchRun({ type: 'enter', mode, draft, submission })
     const phase = this.snapshot.phase
     if (phase === 'adjudicating' || phase === 'submitting') {
       this.deps.popup?.()?.dismiss()

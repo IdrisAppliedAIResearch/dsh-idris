@@ -321,7 +321,7 @@ describe('contextBreakdown session projection', () => {
       data: { turn: 1, step: 1, message: createSystemMessage('prompt') },
       surfaceOp: { op: 'replace', startSeq: replacement.seq, endSeq: replacement.seq },
     } as SessionEvent
-    expect(() => definition.apply(claimed, asSystem)).toThrow('puts a system message in place of a metered range')
+    expect(() => definition.apply(claimed, asSystem)).toThrow('puts a nonempty system message in place of a metered range')
     expect(JSON.stringify(claimed)).toBe(armed)
   })
 
@@ -531,6 +531,40 @@ describe('contextBreakdown session projection', () => {
       content: [{ type: 'text', text: 'summary' }], source: { kind: 'user' },
     }), { surfaceOp: { op: 'replace', startSeq: first, endSeq: last }, sourceEventSeqs: [first, last] })
     expect(projected(ctx, session)).toEqual(before)
+  })
+
+  it('arms a session/rewind claim and prices a dormant system tombstone', async () => {
+    const { ctx, session } = await harness()
+    appendSystem(session, 'head')
+    const first = appendUser(session, 'first message')
+    const last = appendUser(session, 'last message')
+    const firstEvent = session.snapshotEvents()[first]
+    const lastEvent = session.snapshotEvents()[last]
+    if (firstEvent === undefined || lastEvent === undefined
+      || firstEvent.type !== 'user/message' || lastEvent.type !== 'user/message') {
+      throw new Error('missing rewind range')
+    }
+    const shadowedTokenCount = estimateMessage(firstEvent.data) + estimateMessage(lastEvent.data)
+    const marker = session.append('session/rewind', {
+      targetSeq: first,
+      targetTurn: 1,
+      shadowedRange: { start: first, end: last },
+      shadowedSeqs: [first, last],
+      shadowedTokenCount,
+    })
+    session.append('system/message', {
+      turn: 1, step: 1, message: createSystemMessage(''),
+    }, {
+      surfaceOp: { op: 'replace', startSeq: first, endSeq: last },
+      sourceEventSeqs: [marker.seq, first, last],
+    })
+    const view = projected(ctx, session)
+    expect(view).toMatchObject({
+      systemTokens: estimateSystemMessage(createSystemMessage('head')),
+      messageTokens: 0,
+    })
+    expect(view.systemTokens + view.messageTokens)
+      .toBe(ctx.tokenMeter.measure(session).nodes.reduce((total, node) => total + node.heuristicTokens, 0))
   })
 })
 

@@ -97,6 +97,24 @@ export class SessionForkError extends Error {
   }
 }
 
+/** Structured session-rewind failure. */
+export class SessionRewindError extends Error {
+  override readonly name = 'SessionRewindError'
+
+  /**
+   * @param rpcError - Host business or folded transport error.
+   * @param sessionId - the session the rewind targeted.
+   * @param targetSeq - the requested user-message event seq.
+   */
+  constructor(
+    readonly rpcError: RemoteFailure,
+    readonly sessionId: SessionId,
+    readonly targetSeq: number,
+  ) {
+    super(`session rewind failed: ${rpcError.code}: ${rpcError.message}`)
+  }
+}
+
 /**
  * Structured session-delete failure. A `session/delete-busy` refusal keeps
  * the refusing activity in `rpcError.details` (`{ activity }`), matching the
@@ -500,6 +518,21 @@ export class ClientSessions implements ISessions {
       if (!renamed.ok) throw new Error(`fork child rename failed: ${renamed.error.code}: ${renamed.error.message}`)
     }
     return childId
+  }
+
+  /**
+   * Rewind one idle session to an exact earlier user turn in place.
+   * @param opts - session id and the exact user-message event seq.
+   * @returns the durable `session/rewind` marker seq.
+   * @throws {SessionRewindError} with the session and target seq.
+   */
+  async rewind(opts: { sessionId: SessionId; atSeq: number }): Promise<number> {
+    const result = await this.manager.rewind({
+      sessionId: opts.sessionId,
+      atSeq: SessionSeq(opts.atSeq),
+    })
+    if (!result.ok) throw new SessionRewindError(result.error, opts.sessionId, opts.atSeq)
+    return result.value.rewoundSeq
   }
 
   /**
