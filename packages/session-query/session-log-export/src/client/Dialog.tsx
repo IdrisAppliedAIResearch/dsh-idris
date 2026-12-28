@@ -18,7 +18,8 @@ export type SessionLogDownloadDialogProps =
   & InjectFace<SessionLogDownloadDialogInjected>
 
 /**
- * Modal shared by the Session Header download menu item and this browser's `/export` command.
+ * Modal driven by this browser's `/export` command (the header contribution
+ * mounts it without a button).
  * @param props - Session runtime, bound controller state, actions, and localized copy.
  * @returns the modal portal contribution.
  */
