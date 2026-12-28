@@ -33,8 +33,8 @@ import { PeerLink, type LinkStatus } from './link.ts';
 import { DesktopModelGate, runScript, ScriptModelGate, type ModelGate, type ModelStatus } from './model.ts';
 import { answerFrom, questionMessage } from './questions.ts';
 import {
-  approvalsFrom, handoverFrom, PeerClient, PeerRejectedError, PROTOCOL, toWire,
-  type Handover, type SyncRequest, type SyncResponse, type TurnDelivery, type WireApproval, type WireMessage,
+  approvalsFrom, handoverFrom, isOwnerRequest, PeerClient, PeerRejectedError, PROTOCOL, toWire,
+  type Handover, type SyncRequest, type SyncResponse, type TurnDelivery, type OwnerRequest, type WireApproval, type WireMessage,
 } from './remote.ts';
 import {
   ConversationRouter, isOpen, otherDevice, parseAudience, DEVICES, PREPARING_MODEL,
@@ -112,6 +112,8 @@ export interface PendingApproval {
   /** Exactly what would run, so the person can judge it. */
   readonly command: string;
   readonly askedAt: string;
+  /** Set if an "allow" needs a proof that it comes from the owner: what the app has to have signed. */
+  readonly owner?: OwnerRequest;
 }
 
 export interface Presence {
@@ -248,7 +250,7 @@ export class BridgeManager {
   /** Recordings that are being listened to. Their turns wait for the words. */
   private readonly hearing = new Map<string, Promise<void>>();
   private readonly questions = new Map<string, { items: readonly AskUserQuestionItem[]; answer: (answer: AskUserQuestionAnswer) => void }>();
-  private readonly approvals = new Map<string, Omit<PendingApproval, 'device'> & { conversationId: string; answer: (outcome: ApprovalOutcome) => void }>();
+  private readonly approvals = new Map<string, Omit<PendingApproval, 'device'> & { conversationId: string; proves: (proof: unknown) => boolean; answer: (outcome: ApprovalOutcome) => void }>();
   /** What the laptop agent asked for at the last exchange. */
   private peerApprovals: readonly WireApproval[] = [];
   private disposed = false;
@@ -601,20 +603,26 @@ export class BridgeManager {
 
   pendingApprovals(id: string): PendingApproval[] {
     const own = [...this.approvals.values()].filter(item => item.conversationId === id)
-      .map(({ id: requestId, tool, reason, command, askedAt }) => ({ id: requestId, device: this.config.device, tool, reason, command, askedAt }));
+      .map(({ id: requestId, tool, reason, command, askedAt, owner }) => ({ id: requestId, device: this.config.device, tool, reason, command, askedAt, ...(owner === undefined ? {} : { owner }) }));
     // Nobody could pass on an answer while the laptop is away.
     const peer = this.link?.online === true ? this.peerApprovals.filter(item => item.conversation_id === id) : [];
-    return [...own, ...peer.map(({ id: requestId, tool, reason, command, asked_at: askedAt }) => ({ id: requestId, device: 'laptop' as const, tool, reason, command, askedAt }))];
+    return [...own, ...peer.map(({ id: requestId, tool, reason, command, asked_at: askedAt, owner }) => ({ id: requestId, device: 'laptop' as const, tool, reason, command, askedAt, ...(owner === undefined ? {} : { owner }) }))];
   }
 
-  async answerApproval(id: string, requestId: string, allow: boolean): Promise<void> {
+  /** A "no" is always taken. A "yes" may need a proof, which the guard that asked checks itself; without one the question stays open. */
+  async answerApproval(id: string, requestId: string, allow: boolean, proof?: unknown): Promise<void> {
     const pending = this.approvals.get(requestId);
     if (pending?.conversationId === id) {
+      if (allow && !pending.proves(proof)) throw new RequestError(428, ONLY_THE_OWNER);
       pending.answer(allow ? 'allowed-once' : 'rejected');
       return;
     }
     if (this.client === undefined || !this.peerApprovals.some(item => item.id === requestId && item.conversation_id === id)) throw new RequestError(404, 'this request was already answered');
-    await this.client.answerApproval(id, requestId, allow);
+    await this.client.answerApproval(id, requestId, allow, proof).catch((error: unknown) => {
+      if (error instanceof PeerRejectedError && error.status === 428) throw new RequestError(428, ONLY_THE_OWNER);
+      if (error instanceof PeerRejectedError && error.status === 404) throw new RequestError(404, 'this request was already answered');
+      throw error;
+    });
     this.peerApprovals = this.peerApprovals.filter(item => item.id !== requestId);
     this.touch();
     void this.link?.kick();
@@ -637,6 +645,7 @@ export class BridgeManager {
       return await new Promise<ApprovalOutcome>((resolve, reject) => {
         const reminder = reminderOf(request);
         this.approvals.set(id, {
+          ...ownerOf(request),
           id, conversationId: managed.config.id, tool: request.toolName, reason: reminder === undefined ? reasonOf(request) : `Cancel the reminder “${reminder}”?`,
           command: reminder === undefined ? describeCall(request) : '', askedAt: new Date().toISOString(), answer: resolve,
         });
@@ -1116,7 +1125,9 @@ export class BridgeManager {
         messages.push({ ...toWire(message), ...(files === undefined ? {} : { files }) });
       }
     }
-    const approvals = [...this.approvals.values()].map(({ id, conversationId, tool, reason, command, askedAt }) => ({ conversation_id: conversationId, id, tool, reason, command, asked_at: askedAt }));
+    const approvals = [...this.approvals.values()].map(({ id, conversationId, tool, reason, command, askedAt, owner }) => ({
+      conversation_id: conversationId, id, tool, reason, command, asked_at: askedAt, ...(owner === undefined ? {} : { owner }),
+    }));
     return { protocol: PROTOCOL, model: await this.gate?.status() ?? { state: 'ready' }, messages, turns, approvals };
   }
 
@@ -2046,6 +2057,30 @@ export class BridgeManager {
       if (Date.now() - mtimeMs > DELETED_KEPT_MS) await rm(path, { force: true });
     }
   }
+}
+
+const ONLY_THE_OWNER = 'Only you can allow this, with Face ID or your password.';
+
+/**
+ * A guard can demand a proof that an "allow" comes from the owner and not from
+ * a program on the same computer. It says what has to be signed, and checks
+ * the answer itself. A demand that nobody can understand can never be met.
+ * It lies in a map of its own, because the harness refuses a request that
+ * carries anything but plain data.
+ */
+function ownerOf(request: ApprovalRequestEvent): { readonly owner?: OwnerRequest; readonly proves: (proof: unknown) => boolean } {
+  const demands = (globalThis as { readonly [key: symbol]: unknown })[Symbol.for('owner-lock')];
+  const owner: unknown = demands instanceof WeakMap ? demands.get(request) : undefined;
+  if (owner === undefined) return { proves: () => true };
+  const demand = isOwnerRequest(owner) ? { request: owner.request, text: owner.text } : { request: '', text: '' };
+  const check = isRecord(owner) && isOwnerRequest(owner) && typeof owner.check === 'function' ? owner.check as (proof: unknown) => unknown : undefined;
+  return { owner: demand, proves: proof => {
+    try {
+      return check?.call(owner, proof) === '';
+    } catch {
+      return false;
+    }
+  } };
 }
 
 /**

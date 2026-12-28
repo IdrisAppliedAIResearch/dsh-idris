@@ -274,9 +274,9 @@ export class BridgeHttpServer {
         return { turn: publicTurn(manager.retry(id(match), body.message_id, this.deviceFrom(body.device))) };
       }],
       ['POST', new RegExp(`^/api/conversations/${conversation}/approvals/${conversation}$`), async (match, request) => {
-        const { allow } = await this.body(request);
+        const { allow, proof } = await this.body(request);
         if (typeof allow !== 'boolean') throw new RequestError(400, 'allow must be true or false');
-        await manager.answerApproval(id(match), id(match, 2), allow);
+        await manager.answerApproval(id(match), id(match, 2), allow, proof);
         return {};
       }],
       ['POST', /^\/api\/laptop\/wake$/, async () => { manager.wakeLaptop(); return {}; }],
@@ -345,7 +345,7 @@ export class BridgeHttpServer {
       ['POST', /^\/v1\/approvals$/, async (_match, request) => {
         const body = await this.body(request);
         if (typeof body.conversation_id !== 'string' || typeof body.id !== 'string' || typeof body.allow !== 'boolean') throw new RequestError(400, 'conversation_id, id and allow are required');
-        await manager.answerApproval(body.conversation_id, body.id, body.allow);
+        await manager.answerApproval(body.conversation_id, body.id, body.allow, body.proof);
         return {};
       }],
       ['POST', /^\/v1\/interrupt$/, async (_match, request) => {

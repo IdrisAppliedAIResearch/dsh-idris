@@ -8,7 +8,7 @@ import { SessionId } from '@deepseek-ai/dsh-session';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { describe, expect, it } from 'vitest';
 import { textResponse, toolCallResponse } from '../../../core/agent-loop/tests/mock-adapter.ts';
-import { gateTool, inputs, loadingDesktop, makePair, pause, texts, turnCount, until } from './support.ts';
+import { cleanup, gateTool, inputs, loadingDesktop, makePair, pause, texts, turnCount, until } from './support.ts';
 
 describe('messages from the human', () => {
   it('routes a tagged message to one device and keeps the other informed without a turn', async () => {
@@ -299,6 +299,63 @@ describe('messages from the human', () => {
     await until(() => desktop.manager.pendingApprovals('chat').length === 1, 'third request shown');
     await laptop.stop();
     await until(() => desktop.manager.pendingApprovals('chat').length === 0, 'not offered any more');
+  });
+
+  it.each(['desktop', 'laptop'] as const)('takes an "allow" that needs the owner only with a proof that the guard on the %s accepts', async device => {
+    const pair = await makePair();
+    const laptop = await pair.startLaptop([textResponse('ready')]);
+    const desktop = await pair.startDesktop([textResponse('ready')]);
+    desktop.manager.sendHuman('chat', { text: `@${device} hello` });
+    await until(() => texts(desktop).includes('ready'), 'agent running');
+    const asker = device === 'desktop' ? desktop : laptop;
+    const agent = asker.agent()!;
+    const demands = new WeakMap<object, unknown>();
+    const shelf = globalThis as { [key: symbol]: unknown };
+    shelf[Symbol.for('owner-lock')] = demands;
+    cleanup(() => { shelf[Symbol.for('owner-lock')] = undefined; });
+    const seen: unknown[] = [];
+    const text = `Remove-Item 'C:\\old.txt'\n${'x'.repeat(30_000)}`;
+    const check = (proof: unknown): string => {
+      seen.push(proof);
+      if (proof === 'broken') throw new Error('not a proof');
+      return (proof as { signed?: string } | undefined)?.signed === 'by the owner' ? '' : 'wrong';
+    };
+    const ask = async (owner: unknown) => {
+      const request = { agent, toolName: 'pwsh', reason: 'This removes a file.' };
+      demands.set(request, owner);
+      const outcome = asker.ctx.waterfall(scopeTarget(agent, agent), 'approval/request', request as never, () => Promise.resolve('unavailable' as never));
+      await until(() => desktop.manager.pendingApprovals('chat').length === 1, 'request shown');
+      return { outcome, ...desktop.manager.pendingApprovals('chat')[0]! };
+    };
+    const answer = async (id: string, body: object) => {
+      const response = await fetch(`${desktop.base}/api/conversations/chat/approvals/${id}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      return [response.status, ((await response.json()) as { error?: string }).error];
+    };
+    const refused = [428, 'Only you can allow this, with Face ID or your password.'];
+
+    const first = await ask({ request: '{"code":"7"}', text, check });
+    const state = (await (await fetch(`${desktop.base}/api/state?conversation=chat`)).json()) as { approvals: unknown[] };
+    // Word for word, because the proof covers it, and nothing else of the guard.
+    expect(state.approvals).toMatchObject([{ device, owner: { request: '{"code":"7"}', text } }]);
+    expect(Object.keys((state.approvals[0] as { owner: object }).owner)).toEqual(['request', 'text']);
+    for (const proof of [undefined, { signed: 'by somebody' }, 'broken']) expect(await answer(first.id, { allow: true, proof })).toEqual(refused);
+    expect(desktop.manager.pendingApprovals('chat')).toHaveLength(1);
+    expect(await answer(first.id, { allow: true, proof: { signed: 'by the owner' } })).toEqual([200, undefined]);
+    expect(await first.outcome).toBe('allowed-once');
+    expect(seen.at(-1)).toEqual({ signed: 'by the owner' });
+    await until(() => desktop.manager.pendingApprovals('chat').length === 0, 'answered');
+
+    // A "no" needs no proof.
+    const second = await ask({ request: 'r', text: 't', check });
+    expect(await answer(second.id, { allow: false })).toEqual([200, undefined]);
+    expect(await second.outcome).toBe('rejected');
+    await until(() => desktop.manager.pendingApprovals('chat').length === 0, 'denied');
+
+    // Nobody can meet a demand that makes no sense, so it is never taken for none.
+    const third = await ask({ request: 7 });
+    expect(await answer(third.id, { allow: true, proof: { signed: 'by the owner' } })).toEqual(refused);
+    expect(await answer(third.id, { allow: false })).toEqual([200, undefined]);
+    expect(await third.outcome).toBe('rejected');
   });
 
   it('names the reminder that is to be cancelled, instead of its number', async () => {

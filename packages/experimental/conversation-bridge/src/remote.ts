@@ -76,6 +76,17 @@ export interface WireTurn {
 }
 
 /** A permission request of the laptop agent, for the person in the chat. */
+/** What the owner's proof for an "allow" has to cover. Neither device changes a character of it. */
+export interface OwnerRequest {
+  readonly request: string;
+  readonly text: string;
+}
+
+const MAX_OWNER_CHARS = 100_000;
+
+export const isOwnerRequest = (value: unknown): value is OwnerRequest => isRecord(value)
+  && typeof value.request === 'string' && value.request.length <= MAX_OWNER_CHARS && typeof value.text === 'string' && value.text.length <= MAX_OWNER_CHARS;
+
 export interface WireApproval {
   readonly conversation_id: string;
   readonly id: string;
@@ -83,6 +94,7 @@ export interface WireApproval {
   readonly reason: string;
   readonly command: string;
   readonly asked_at: string;
+  readonly owner?: OwnerRequest;
 }
 
 /** The well-formed ones, at a length that still fits a chat. */
@@ -90,7 +102,9 @@ export function approvalsFrom(value: unknown): WireApproval[] {
   if (!Array.isArray(value)) return [];
   const text = (item: Record<string, unknown>, key: string, limit: number): string => typeof item[key] === 'string' ? item[key].slice(0, limit) : '';
   return value.slice(0, 50).flatMap((item: unknown) => isRecord(item) && typeof item.conversation_id === 'string' && typeof item.id === 'string' && /^[\w-]{1,100}$/.test(item.id)
-    ? [{ conversation_id: item.conversation_id, id: item.id, tool: text(item, 'tool', 200), reason: text(item, 'reason', 2_000), command: text(item, 'command', 20_000), asked_at: text(item, 'asked_at', 40) }] : []);
+    ? [{ conversation_id: item.conversation_id, id: item.id, tool: text(item, 'tool', 200), reason: text(item, 'reason', 2_000), command: text(item, 'command', 20_000), asked_at: text(item, 'asked_at', 40),
+      // Too long or malformed, it still shows that a proof is needed. The laptop then refuses every one.
+      ...(item.owner === undefined ? {} : { owner: isOwnerRequest(item.owner) ? { request: item.owner.request, text: item.owner.text } : { request: '', text: '' } }) }] : []);
 }
 
 export interface SyncResponse {
@@ -194,8 +208,8 @@ export class PeerClient {
     await this.request('POST', '/v1/context', { conversation_id: conversationId, messages: messages.map(toWire) }, 15_000);
   }
 
-  async answerApproval(conversationId: string, id: string, allow: boolean): Promise<void> {
-    await this.request('POST', '/v1/approvals', { conversation_id: conversationId, id, allow }, 15_000);
+  async answerApproval(conversationId: string, id: string, allow: boolean, proof?: unknown): Promise<void> {
+    await this.request('POST', '/v1/approvals', { conversation_id: conversationId, id, allow, proof }, 15_000);
   }
 
   async interrupt(conversationId: string): Promise<void> {
