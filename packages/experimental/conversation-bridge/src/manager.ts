@@ -420,6 +420,8 @@ export class BridgeManager {
       } | undefined;
       await workspaces?.archiveSession(brandString<SessionId>(managed.config.sessionId), { stopActivity: true })
         .catch(error => { this.ctx.logger.warn(`could not archive the chat's session: ${errorText(error)}`); });
+      // Nobody needs it any more, and the harness can delete it for good only when nobody holds it.
+      await managed.binding.dispose().catch((error: unknown) => { this.ctx.logger.warn(`could not let go of the chat's session: ${errorText(error)}`); });
     }
     void this.link?.kick();
     this.touch();

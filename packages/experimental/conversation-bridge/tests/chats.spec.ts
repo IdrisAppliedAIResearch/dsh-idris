@@ -236,6 +236,20 @@ describe('keeping chats', () => {
     expect(await readdir(dataDir)).toEqual(expect.arrayContaining([`${kept.id}.json`, `${kept.id}.json.backup`]));
   });
 
+  it('lets go of the session of a deleted chat, but not of one that the person opened themselves', async () => {
+    const pair = await makePair();
+    const desktop = await pair.startDesktop([textResponse('one'), textResponse('two')]);
+    const { id, sessionId } = await desktop.manager.createConversation({ title: 'Made in the app' });
+    for (const chat of [id, 'chat']) {
+      desktop.manager.sendHuman(chat, { text: '@desktop hello' });
+      await until(() => texts(desktop, chat).length === 2, 'reply');
+    }
+    expect(desktop.agent(sessionId)).toBeDefined();
+    await desktop.manager.deleteConversation(id);
+    await desktop.manager.deleteConversation('chat');
+    expect([desktop.agent(sessionId), desktop.agent() === undefined]).toEqual([undefined, false]);
+  });
+
   it('empties the bin after a week', async () => {
     const pair = await makePair();
     const bin = join(pair.desktopConfig.dataDir, 'deleted');
