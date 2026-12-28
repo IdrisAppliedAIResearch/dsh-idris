@@ -293,6 +293,8 @@ All of these happened.
 | Hidden tools still reach the model | `hiddenTools` does not cover tools that come from the preset | A preset without them. Look at the request the model really gets. |
 | The agent is busy although it only waits | It kept its turn open until a certain time | A job in the background, then end the turn |
 | Web search stops after about six searches | The limit for use without a key | The desktop's own search on both devices: DuckDuckGo in an invisible Chrome, with a key only as the fallback |
+| Asked for the folder `tools\twins`, the agent makes one called `wins` | The model reads `\t` as a tab, although the text reaches it unchanged. It had a rule against this in `AGENTS.md`, and did it again: 4 of 4 times. With the full path, 8 of 8 were right | Give full paths |
+| The human is asked for permission again and again, for scratch folders | The agent removes the old one before it makes a new one | A rule with the command that makes a folder with a new name each time |
 
 **Windows, DSH and OpenCode**
 
@@ -302,6 +304,7 @@ All of these happened.
 | The plugin compiles but does not work | The installed DSH is older than the source | Check the types against the installed one: `tsconfig.installed.json` |
 | DSH refuses a new entry in a session | It cannot take one while it announces another | Do it in the next microtask |
 | A write fails with "operation not permitted", rarely | Windows refuses to replace a file for a moment | Remember the write and repeat it |
+| Deleting several chats quickly gives an error, and the text of one stays on the disk | Two parts of the plugin saved the same list at once, under the same temporary name | One writer per file. What a cut-off deletion leaves is cleared away at the next start |
 | Every stop of DSH leaves folders in Temp, hundreds after some weeks | Windows has no signal to ask a program to end, so every stop was a kill, and DSH only tidies up when it may end by itself | `stop-node.mjs` lets it deliver that signal to itself; the kill comes after, if still needed |
 | Dashes and quotation marks are garbled after an edit | Windows PowerShell read UTF-8 as the old code page | Read and write with an explicit encoding |
 | A Python script dies while printing | The console's code page lacks a character | `PYTHONUTF8=1`, or `sys.stdout.reconfigure(encoding='utf-8')` |
@@ -318,7 +321,8 @@ All of these happened.
 | The phone rings all night | Chats that a test starts in the app, and every restart of DSH through Desktop Controls, notify like real ones | `"quiet": true` in both requests: such a chat gets a name that the notifier does not follow, and a restart reports only failures. After the first run, look into the notifier's log. |
 | The new version behaves like the old one | The bundle is made from what `tsc` wrote, and `tsc` had only checked | Build in the order of `HARNESS-BRIDGE.md`, then search the installed file on both devices for a new sentence |
 | Many scenarios fail in the same second | DSH was restarted under them | Take `runs\hold` first |
-| A run stops and waits for a person | Its task needed a deletion, and that asks | Word tests so that nothing is deleted |
+| A run stops and waits for a person | Its task needed a deletion, and that asks | The bench allows what touches only its own test folders. It reads the command for that, so try such a check with nasty commands first: at the beginning, a test folder's name in a comment was enough |
+| A test of deletions fails now and then, only under load | It read the file every 5 ms, and Windows does not replace a file while somebody reads it | Look a few times a second |
 
 ## 6. How the work was done
 
