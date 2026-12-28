@@ -64,6 +64,6 @@ Please report a security problem privately, under *Security* → *Report a vulne
 **Dual licensed** by Idris Applied AI Research:
 
 - [AGPL-3.0-or-later](LICENSE): free, for everyone. If others use your version, also over a network, they must be able to get its source.
-- A [commercial license](COMMERCIAL-LICENSE.md), if you want to keep your changes private.
+- A [commercial license](COMMERCIAL-LICENSE.md), if you want to keep your changes private: write to [idrisappliedairesearch@gmail.com](mailto:idrisappliedairesearch@gmail.com).
 
 Pull requests need a short [agreement](../.github/CONTRIBUTING.md#contributor-agreement), so that both licenses can cover them. `plugins/dsh-stt-whisper` is mostly DeepSeek's code and stays under the [MIT license](plugins/dsh-stt-whisper/LICENSE). What `npm` and `bridge/laptop/agent-tools/install.ps1` download keeps its own licenses.

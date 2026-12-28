@@ -68,7 +68,7 @@ It needs a commit for everything it installs, and never restarts anything. The s
 **Our own part,** the folders `fork` and `packages/experimental/conversation-bridge`, is **dual licensed** by Idris Applied AI Research:
 
 - [AGPL-3.0-or-later](../fork/LICENSE): free, for everyone. If others use your version, also over a network, they must be able to get its source.
-- A [commercial license](../fork/COMMERCIAL-LICENSE.md), if you want to keep your changes private.
+- A [commercial license](../fork/COMMERCIAL-LICENSE.md), if you want to keep your changes private: write to [idrisappliedairesearch@gmail.com](mailto:idrisappliedairesearch@gmail.com).
 
 Pull requests to our own part need a short [agreement](CONTRIBUTING.md#contributor-agreement), so that both licenses can cover them.
 
