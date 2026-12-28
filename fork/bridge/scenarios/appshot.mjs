@@ -1,8 +1,10 @@
 // node appshot.mjs <out.png> [chat title part] [scroll: number of screens up from the end] [js]: the live chat app at iPhone size. Only looks.
-import { createRequire } from 'node:module';
+import { existsSync, readFileSync } from 'node:fs'; import { createRequire } from 'node:module';
 const require = createRequire('file:///__HOME_SLASH__/llm-control/test-deps/package.json'); const { chromium } = require('playwright');
 const [,, out, title = '', up = '0', js = ''] = process.argv;
 const browser = await chromium.launch(); const context = await browser.newContext({ viewport: { width: 393, height: 852 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+const token = new URL('../ui.token', import.meta.url);      // what the chat asks for, unless its login is off
+if (existsSync(token)) await context.setExtraHTTPHeaders({ 'x-ui-token': readFileSync(token, 'utf8').trim() });
 const page = await context.newPage(); const errors = [];
 page.on('pageerror', e => errors.push(e.message)); page.on('console', x => x.type() === 'error' && errors.push(x.text()));
 // Nothing this page does may change anything: only reading requests get through.

@@ -7,12 +7,13 @@
     python bench.py abandon <name>              clean up after an interrupted run
     python bench.py clean                       finish deleting the bench's own sessions
 
-The bench never answers a permission prompt. Those belong to the human, so a scenario that
-meets one is recorded as waiting for permission and ended, which cancels the request.
+Permission questions belong to the human. The bench answers one only if everything it is about lies in the
+folders of the tests (TEST_PLACES) or is a reminder of its own chat. Anything else ends the scenario, which
+cancels the request, and is recorded.
 
 A scenario is a list of steps. {"say": text} types into the desktop harness, {"chat": text}
 sends from the chat app, with {"image": file} as a picture, {"audio": file} as a voice message or {"file": file} as a document,
-{"filler": length} adds pages of text to it, {"when": "laptop_tool" | "laptop_busy" | "question" | "idle" | seconds} waits first,
+{"filler": length} adds pages of text to it, {"play": who, "turns": 8} lets a model play the human, {"when": "laptop_tool" | "laptop_busy" | "question" | "idle" | seconds} waits first,
 {"restart": "laptop"} stops the laptop's agent, as a reboot would, and {"restart": "desktop"} the desktop's harness,
 {"unload": "model"} unloads the laptop's model, {"unload": "desktop"} the desktop's, {"load": "qwen4"} gives the
 laptop another one, and {"cut": "connection"} drops the desktop's connection to it. {"desktop": script} and
@@ -35,7 +36,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 RUNS = HERE / "runs"
 BRIDGE = "http://127.0.0.1:4100"
+MODELS = "http://127.0.0.1:8000"
 SESSIONS = Path.home() / ".dsh/sessions"
+TOKEN = HERE.parent / "ui.token"      # what the chat asks for, unless its login is off
 SSH = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-i", str(Path.home() / ".ssh/__SSH_KEY__")]
 LAPTOP = "__LAPTOP_USER__@__LAPTOP_ADDRESS__"
 CONTEXT_KINDS = {"agent-instructions", "runtime-context", "skill-catalog", "time-context", "working-directory", "model-selection"}
@@ -45,9 +48,13 @@ dsh_rpc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dsh_rpc)
 
 
+def signed_in():
+    return {"X-UI-Token": TOKEN.read_text().strip()} if TOKEN.exists() else {}
+
+
 def api(method, path, body=None, timeout=40):
     call = urllib.request.Request(BRIDGE + path, method=method, data=None if body is None else json.dumps(body).encode(),
-                                  headers={"Content-Type": "application/json"})
+                                  headers={"Content-Type": "application/json", **signed_in()})
     try:
         with urllib.request.urlopen(call, timeout=timeout) as response:
             return json.load(response)
@@ -81,7 +88,7 @@ def local_events(session):
 
 def laptop_events(session, folder):
     target = folder / "laptop.zstd"
-    script = ("$f=Get-ChildItem __LAPTOP_HOME_SLASH__/.dsh-bridge/sessions -Recurse -Filter session.v4.jsonl.zstd | "
+    script = ("$f=Get-ChildItem __LAPTOP_HOME_SLASH__/.dsh/sessions -Recurse -Filter session.v4.jsonl.zstd | "
               f"Where-Object {{ $_.Directory.Name -eq '{session}' }} | Select-Object -First 1; $f.FullName")
     where = subprocess.run(["ssh", *SSH, LAPTOP, f'powershell -NoProfile -Command "{script}"'], capture_output=True, text=True, timeout=40).stdout.strip()
     if not where:
@@ -146,6 +153,7 @@ class Person:
         self.permissions = []
         self.answered = set()
         self.trouble = None
+        self.allowed = []
         self.restarted_after = 0
 
     def find_chat(self):
@@ -181,13 +189,13 @@ class Person:
         return api("POST", f"/api/conversations/{chat['id']}/messages", {"text": text, **media})
 
     def pick_answer(self):
-        """Tap the first of the answers a question offers in the chat, once per question."""
+        """Answer a question of the desktop's agent, once: tap the first answer it offers. Several questions at once offer none."""
         chat = self.find_chat()
         messages = api("GET", f"/api/conversations/{chat['id']}/messages")["messages"] if chat else []
-        question = next((m for m in reversed(messages) if m.get("choices")), None)
+        question = next((m for m in reversed(messages) if m["sender"] == "desktop"), None)
         if question and question["id"] not in self.answered:
             self.answered.add(question["id"])
-            self.chat_send("@desktop " + question["choices"][0])
+            self.chat_send("@desktop " + (question["choices"][0] if question["choices"] else "you decide, just go ahead"))
 
     def state(self):
         """(desktop running, open laptop turns, a laptop tool is running, approval waiting)"""
@@ -218,13 +226,96 @@ def filler(part, length):
     return "".join(lines)
 
 
+ROLE = """You play a human in a chat on their phone. Stay in character and never say that you are playing.
+Who you are and what you want: {who}
+
+There are two helpers in the chat, the agents of your two computers at home. A message that begins with @desktop goes only to the one on your PC,
+one that begins with @laptop only to the one on your laptop. Without a tag both get it. They can look things up on the web, calculate, write,
+draw, make files on their own computer, look around there, and work together.
+
+Write like a real person on a phone: short, mostly lower case, one thought per message, now and then a typo. React to what they just said. Now and
+then be impatient, change your mind, ask back, or refer to something from earlier. Do not praise and do not explain yourself. Use a tag in about
+half of your messages. Never ask them to delete, install, buy, sign in, send mail, change settings, or open your private documents.
+
+Answer with your next message only. When you have what you wanted, or lost patience, answer only: DONE"""
+
+
+def next_message(person, who):
+    """What the played human says next. The desktop's own model plays them, so nothing leaves the house."""
+    chat = person.find_chat()
+    messages = api("GET", f"/api/conversations/{chat['id']}/messages")["messages"] if chat else []
+    said = [f"{'you' if m['sender'] == 'human' else m['sender']}: {m['text'][:2500]}" + (f" [file: {', '.join(m['files'])}]" if m["files"] else "") for m in messages[-24:]]
+    running = json.load(urllib.request.urlopen(MODELS + "/running", timeout=10))["running"]
+    body = {"model": next((item["model"] for item in running if item["state"] == "ready"), "muse-glimmer"), "max_tokens": 2000, "messages": [
+        {"role": "system", "content": ROLE.format(who=who)},
+        {"role": "user", "content": "The chat so far:\n\n" + ("\n\n".join(said) or "(empty, you begin)") + "\n\nYour next message:"}]}
+    call = urllib.request.Request(MODELS + "/v1/chat/completions", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    text = (json.load(urllib.request.urlopen(call, timeout=180))["choices"][0]["message"].get("content") or "").strip()
+    return re.sub(r"^(you|human|me): ", "", text)
+
+
+def play(person, who, turns, deadline):
+    for _ in range(turns):
+        if not wait_until(person, "my turn", deadline - time.time()):
+            return False
+        text = next_message(person, who)
+        if not text or text.startswith("DONE"):
+            break
+        person.chat_send(text)
+    return True
+
+
 class NeedsPermission(Exception):
     """An agent is waiting for the human's permission. Only the human may give it."""
+
+
+TEST_PLACES = tuple(place.lower() for place in (
+    f"{Path.home()}\\PycharmProjects\\bridge-scenarios", r"__LAPTOP_HOME__\bridge-scenarios",
+    "C:\\agent-tools\\tmp\\", f"{Path.home()}\\AppData\\Local\\Temp\\dsh-"))
+
+
+def in_a_test_place(path, chat):
+    """Of the chats' folders on the laptop only the one of this chat counts. The others are the human's."""
+    places = (*TEST_PLACES, rf"__LAPTOP_HOME__\chat-files\{chat[:8]}".lower())
+    return any(path.startswith(place) if place.endswith(("\\", "-")) else path == place or path.startswith(place + "\\") for place in places)
+
+
+def written_out(command):
+    """The command with its simplest variables replaced: a folder below the harness's private temporary folder, or a fixed path."""
+    command = command.replace("/", "\\")
+    private = f"{Path.home()}\\AppData\\Local\\Temp\\dsh-private"
+    command = re.sub(r"Join-Path\s+\$env:TEMP\s+(['\"]?)([\w.\\-]+)\1", lambda m: f"'{private}\\{m[2]}'", command, flags=re.I)
+    command = re.sub(r"\$env:TEMP\b", lambda _: private, command, flags=re.I)
+    for name, _quote, path in re.findall(r"\$(\w+)\s*=\s*(['\"])([A-Za-z]:\\[^'\"$]+)\2", command):
+        # Only what gets its value once has the same one everywhere.
+        if len(re.findall(rf"\${name}\s*=", command)) == 1:
+            command = re.sub(rf"\${name}\b", lambda _: path, command)
+    return command
+
+
+OPTIONS = r"-(?:LiteralPath|Path|Recurse|Force|Verbose|Confirm:\$false|ErrorAction\s+\w+)\b"
+ONE_PATH = re.compile(r"""\s*(?:'[A-Za-z]:\\[^'*?$]+'|"[A-Za-z]:\\[^"*?$`]+"|[A-Za-z]:\\[^\s'"*?$,`)}]+)[\s)}]*""")
+
+
+def only_about_tests(ask, chat):
+    """Whether a removal touches nothing but what the tests have made. Every target has to be one full path in their folders."""
+    if ask["tool"] == "schedule_delete":
+        return True
+    command = re.sub(r"(?m)(^|\s)#.*$", "", written_out(ask["command"]))      # a remark is not a target
+    removals = re.findall(r"(?:Remove-Item|\brm|\bdel|\brmdir|\brd|\berase)\b([^;|\n]*)", command, re.I)
+    # A variable, a wildcard, a second target, or a way up could lead anywhere.
+    clear = all(ONE_PATH.fullmatch(re.sub(OPTIONS, "", target, flags=re.I)) for target in removals)
+    paths = re.findall(r"""[A-Za-z]:\\[^'"`;|<>)\n]*""", command)
+    return bool(removals) and clear and ".." not in command and all(in_a_test_place(path.lower().strip(), chat) for path in paths)
 
 
 def check_permission(person):
     chat = person.find_chat()
     waiting = api("GET", f"/api/state?conversation={chat['id']}").get("approvals", []) if chat else []
+    for ask in [ask for ask in waiting if only_about_tests(ask, chat["id"])]:
+        waiting.remove(ask)
+        person.allowed.append({"device": ask.get("device"), "reason": ask["reason"][:200], "command": ask["command"][:300]})
+        api("POST", f"/api/conversations/{chat['id']}/approvals/{ask['id']}", {"allow": True})
     if waiting:
         person.permissions = [{"tool": ask["tool"], "reason": ask["reason"], "command": ask["command"]} for ask in waiting]
         raise NeedsPermission
@@ -246,13 +337,13 @@ def wait_until(person, what, limit):
             time.sleep(min(2, max(0, deadline - time.time())))
             continue
         desktop, laptop, tool, pending = person.state()
-        if what == "question" and "ask_user_question" in pending:
+        if what in ("question", "my turn") and "ask_user_question" in pending:
             return True
         if what == "laptop_tool" and tool:
             return True
         if what == "laptop_busy" and laptop:
             return True
-        if what == "idle":
+        if what in ("idle", "my turn"):
             if "ask_user_question" in pending:
                 person.pick_answer()
             if desktop or laptop:
@@ -347,6 +438,9 @@ def run(name, scenario):
             for side in ("desktop", "laptop"):
                 if side in step:
                     prepare(side, step[side])
+            if "play" in step and not play(person, step["play"], step.get("turns", 8), started + limit):
+                finished = False
+                break
             if "say" in step:
                 person.say(step["say"])
             if "chat" in step:
@@ -463,7 +557,7 @@ def record(name, person, folder, started, finished):
     def opens(file):
         """The person can open it from the chat, with the size the chat announces."""
         try:
-            with urllib.request.urlopen(f"{BRIDGE}{file['url']}?download=1", timeout=20) as response:
+            with urllib.request.urlopen(urllib.request.Request(f"{BRIDGE}{file['url']}?download=1", headers=signed_in()), timeout=20) as response:
                 return len(response.read()) == file["size"]
         except OSError:
             return False
@@ -502,7 +596,7 @@ def record(name, person, folder, started, finished):
         "laptop_tools": sum(r[1] == "laptop" for r in calls),
         "errors": {w: sum(r[1] == w and r[2] == "ERROR" for r in rows) for w in ("desktop", "laptop")},
         "outcomes": [t["state"] for t in turns if t["device"] == "laptop"],
-        "waiting_for_permission": person.permissions,
+        "allowed": person.allowed, "waiting_for_permission": person.permissions,
         "stuck_on": person.state()[3] if not finished else [],
     }
     (folder / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
