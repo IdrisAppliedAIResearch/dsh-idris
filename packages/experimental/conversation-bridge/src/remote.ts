@@ -73,7 +73,6 @@ export interface WireTurn {
   readonly turn: TurnRecord;
 }
 
-/** A permission request of the laptop agent, for the person in the chat. */
 /** What the owner's proof for an "allow" has to cover. Neither device changes a character of it. */
 export interface OwnerRequest {
   readonly request: string;
@@ -85,6 +84,7 @@ const MAX_OWNER_CHARS = 100_000;
 export const isOwnerRequest = (value: unknown): value is OwnerRequest => isRecord(value)
   && typeof value.request === 'string' && value.request.length <= MAX_OWNER_CHARS && typeof value.text === 'string' && value.text.length <= MAX_OWNER_CHARS;
 
+/** A permission request of the laptop agent, for the person in the chat. */
 export interface WireApproval {
   readonly conversation_id: string;
   readonly id: string;

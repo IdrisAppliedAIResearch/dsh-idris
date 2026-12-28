@@ -22,6 +22,8 @@ export interface ModelGate {
   release?(): Promise<void>;
   /** Unload it only if this gate loaded it and none of these addresses, whose services may be using it, answers. */
   releaseOwn?(sharedWith: readonly string[]): Promise<void>;
+  /** Start a frozen model again, for an agent that has waited for it for a while. True if it was. One that is gone stays off: the person may have stopped it. */
+  thaw?(): Promise<boolean>;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise(resolve => { setTimeout(resolve, ms); });
@@ -52,6 +54,8 @@ export async function runScript(shell: ShellExecutor | undefined, path: string, 
 export class ScriptModelGate implements ModelGate {
   private readonly starting = new SingleFlight<ModelSelection>();
   private launching = false;
+  /** What the server said about its work when it was last asked for a waiting agent, and since when it says that. */
+  private standstill: { readonly work: string; readonly since: number } | undefined;
 
   /** `marker` is a file that exists while the loaded model is one this gate loaded, and not the human. A restarted harness still sees it. */
   constructor(private readonly control: ModelControlConfig, private readonly shell: () => ShellExecutor | undefined, private readonly marker: string) {}
@@ -115,6 +119,27 @@ export class ScriptModelGate implements ModelGate {
     await this.release();
   }
 
+  /**
+   * After an update of the graphics driver, a model server still calls itself healthy and takes requests, but computes
+   * nothing any more. The harness repeats the request that ends with it, so the agent goes on where it was.
+   */
+  async thaw(): Promise<boolean> {
+    const { state, provider } = await this.status();
+    const route = this.control.routes.find(item => item.provider === provider);
+    const work = state !== 'ready' || route === undefined ? undefined : await workOf(route);
+    if (work === undefined || work !== this.standstill?.work) {
+      this.standstill = work === undefined ? undefined : { work, since: Date.now() };
+      return false;
+    }
+    if (Date.now() - this.standstill.since < (this.control.frozenAfterMs ?? 60_000) || this.control.releaseArgs === undefined) return false;
+    this.standstill = undefined;
+    const { own } = this;
+    await this.release();
+    await this.ensure();
+    this.own = own;
+    return true;
+  }
+
   private async switchModel(args: readonly string[]): Promise<void> {
     await runScript(this.shell(), this.control.scriptPath, args, this.control.timeoutMs ?? 240_000, 'model script');
   }
@@ -128,6 +153,25 @@ async function answers(url: string): Promise<boolean> {
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * How far a llama-server is with what it computes, or undefined when it is idle or does not say. While it computes, it
+ * answers within seconds. One that never does stands still as well.
+ */
+async function workOf(route: ModelRouteConfig): Promise<string | undefined> {
+  try {
+    const response = await fetch(new URL('/slots', route.healthUrl), { signal: AbortSignal.timeout(4_000) });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return undefined;
+    }
+    const slots: unknown = await response.json();
+    const busy = Array.isArray(slots) ? slots.filter(slot => isRecord(slot) && slot.is_processing === true) as Record<string, unknown>[] : [];
+    return busy.length === 0 ? undefined : JSON.stringify(busy.map(slot => [slot.id_task, slot.n_prompt_tokens_processed, slot.next_token]));
+  } catch (error: unknown) {
+    return error instanceof Error && error.name === 'TimeoutError' ? 'no answer' : undefined;
   }
 }
 

@@ -283,7 +283,26 @@ function desktopTools(manager: BridgeManager): ToolDefinition[] {
 }
 
 function laptopTools(manager: BridgeManager): ToolDefinition[] {
-  return [messageHumanTool(manager)];
+  return [messageHumanTool(manager), ...(manager.canRestart ? [restartTool(manager)] : [])];
+}
+
+/** An agent that restarts its own computer with a command never comes back by itself. */
+function restartTool(manager: BridgeManager): ToolDefinition {
+  return defineTool({
+    name: 'restart_laptop',
+    description: 'Restart this laptop and go on with your task afterwards. Everything on it stops, also you. When it is back, you are started again in this chat and get your note. '
+      + 'Never use shutdown or Restart-Computer: nobody would bring you back. Only when the human wants a restart or has agreed to one. Tell them with message_human just before.',
+    parameters: {
+      note: { type: 'string', required: true, description: 'What you have done and what is left to do afterwards, clear on its own.' },
+      signed_in_ok: { type: 'boolean', description: 'True only if the human has said that it may restart although somebody is signed in.' },
+    },
+    output: jsonOutput({ type: 'object', additionalProperties: false, properties: { restarting: { type: 'boolean', required: true } } }),
+    presentCall: args => card('Restart this laptop, and go on afterwards', 'execute', args.note),
+    execute: async (args, exec) => {
+      if (args.note.trim() === '') throw new Error('the note is empty');
+      return await manager.restartDevice(await manager.conversationForAgent(caller(exec.agent)), args.note.trim(), args.signed_in_ok === true, exec.signal);
+    },
+  });
 }
 
 /** Both agents reach the person the same way, and neither wakes the other by doing so. */

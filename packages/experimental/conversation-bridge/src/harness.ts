@@ -131,6 +131,9 @@ const CONTINUATION_KINDS: ReadonlySet<string> = new Set(['goal', 'schedule', 'to
 /** Names the harness gives to what goes on by itself, such as `schedule-…` for a reminder or `pwsh-…` for a job. */
 const WORK_ID = /\b[a-z]+-[0-9a-f]{8}[0-9a-f-]*\b/g;
 
+/** A model server wraps its reason in JSON. People and agents only need the reason: "503: Loading model". */
+const readable = (error: string): string => error.replace(/\{.*?"message":\s*"((?:[^"\\]|\\.)+)".*\}/s, '$1');
+
 const textOf = (content: readonly ContentBlock[]): string => content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n');
 
 const TITLES: Record<BridgeMessage['sender'], string> = { human: 'You', desktop: 'Desktop agent', laptop: 'Laptop agent' };
@@ -657,7 +660,7 @@ export class SessionBinding {
         settled = { ...base, outcome: 'cancelled', detail: 'Stopped before finishing.' };
         break;
       case 'error':
-        settled = { ...base, outcome: 'failed', detail: reason.error.message };
+        settled = { ...base, outcome: 'failed', detail: readable(reason.error.message) };
         break;
       case 'interrupted':
       case 'forked':

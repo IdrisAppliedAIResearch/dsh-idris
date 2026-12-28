@@ -1,9 +1,10 @@
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import { describe, expect, it } from 'vitest';
 import type { ModelControlConfig } from '../src/config.ts';
 import { DesktopModelGate, ScriptModelGate } from '../src/model.ts';
-import { directory, listen, makeContext, StubShell } from './support.ts';
+import { directory, listen, makeContext, pause, StubShell } from './support.ts';
 
 async function health(status: () => number): Promise<string> {
   return `${await listen((_request, response) => { response.writeHead(status()).end(); })}/health`;
@@ -64,6 +65,40 @@ describe('laptop model', () => {
     shell.onRun = () => ({ exitCode: 0 });
     await expect(gate.ensure()).rejects.toThrow('did not become healthy in time');
     expect(shell.commands).toHaveLength(2);
+  });
+
+  it('starts a model again that takes requests but computes nothing, and leaves every other one alone', async () => {
+    const { shell } = await shellContext();
+    let up = true;
+    let slots: () => unknown = () => [];
+    shell.onRun = () => { up = shell.commands.at(-1)!.endsWith("'muse'"); return { exitCode: 0 }; };
+    const server = await listen((request, response) => {
+      if (request.url !== '/slots') response.writeHead(up ? 200 : 500).end();
+      else if (slots() === undefined) response.writeHead(501).end();
+      else response.end(JSON.stringify(slots()));
+    });
+    const muse = route('muse', `${server}/health`);
+    const file = await marker();
+    const gate = new ScriptModelGate({ scriptPath: 'C:\\s.ps1', args: ['muse'], releaseArgs: ['off'], routes: [muse], defaultRoute: muse, pollIntervalMs: 5, frozenAfterMs: 30 }, () => shell, file);
+    const looks = async (): Promise<boolean[]> => { const seen = []; for (let look = 0; look < 4; look += 1) { seen.push(await gate.thaw()); await pause(20); } return seen; };
+    const slot = (done: number, busy = true) => ({ id: 0, id_task: 7, is_processing: busy, n_prompt_tokens_processed: done, next_token: [{ n_decoded: 0 }] });
+
+    let done = 0;
+    for (const quiet of [() => [slot(done += 2048)], () => [slot(5, false)], () => undefined]) {
+      slots = quiet;
+      expect(await looks()).toEqual([false, false, false, false]);
+    }
+    // One that the person has stopped stays off.
+    up = false;
+    expect(await looks()).toEqual([false, false, false, false]);
+    expect(shell.commands).toEqual([]);
+
+    up = true;
+    slots = () => shell.commands.length === 0 ? [slot(4096)] : [slot(done += 2048)];
+    expect((await looks()).filter(Boolean)).toHaveLength(1);
+    expect(shell.commands.slice(0, 2).map(command => command.split("' '")[1])).toEqual(["off'", "muse'"]);
+    // It still counts as the person's own, so nobody unloads it later.
+    expect(existsSync(file)).toBe(false);
   });
 
   it('unloads only a model it loaded itself, and only while nothing else may be using it', async () => {

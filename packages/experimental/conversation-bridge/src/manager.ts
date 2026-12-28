@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
-import { tmpdir } from 'node:os';
+import { tmpdir, uptime } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import type { Context, Events } from '@deepseek-ai/cordis';
 import { brandString } from '@deepseek-ai/dsh-brand';
@@ -85,6 +85,8 @@ export interface LaptopReport {
   readonly outcome: TurnRecord['state'];
   readonly text: string;
   readonly detail?: string;
+  /** What the person wrote to both, if this was the laptop's part of it and it did not get done. */
+  readonly asked?: string;
   readonly steps?: number;
   readonly seconds?: number;
   /** Copies on this desktop of the files the answer hands over. */
@@ -194,6 +196,22 @@ function limitMedia(messages: readonly BridgeMessage[], room: number): BridgeMes
 /** Two minutes of speech take a few seconds, plus loading the recognizer the first time. */
 const LISTENING_MS = 90_000;
 
+/** So long an agent may wait for its model without a word before somebody looks whether the model still computes. */
+const SILENT_MODEL_MS = 90_000;
+
+/** So long a restart may take to begin. After that the agent is told that it has not come. */
+const RESTART_MS = 90_000;
+
+/** What the agent of a chat left behind when it had this computer restarted. */
+interface Restart {
+  readonly conversation: string;
+  /** Its open task, which goes on afterwards. */
+  readonly task: string;
+  readonly note: string;
+  /** How long the computer had been on. It counts from zero after a restart. */
+  readonly uptime: number;
+}
+
 /** How long the desktop may work on a message to both before the laptop answers without it, for example because it waits for a permission. */
 const LEAD_MS = 10 * 60_000;
 
@@ -231,6 +249,7 @@ export class BridgeManager {
   private usedAt = Date.now();
   /** This harness is about to stop because it was idle. */
   private retiring = false;
+  private thawing = false;
   /** When the laptop last answered. The link's own state starts over whenever it changes. */
   private laptopSeenAt: number | undefined;
   private readonly startedAt = Date.now();
@@ -281,10 +300,11 @@ export class BridgeManager {
     await mkdir(this.config.dataDir, { recursive: true });
     const deleted = await readJson(this.tombstones.filePath);
     if (Array.isArray(deleted)) for (const id of deleted) if (typeof id === 'string') this.deleted.add(id);
+    const restart = await this.takeRestart();
     const listed = await this.readRegistry();
     for (const conversation of [...listed ?? [], ...this.config.conversations]) {
       if (this.conversations.has(conversation.id) || this.deleted.has(conversation.id)) continue;
-      await this.addConversation(conversation);
+      await this.addConversation(conversation, restart?.conversation === conversation.id ? restart : undefined);
     }
     await this.purgeDeleted();
     // Without the list nobody knows which chats are gone.
@@ -1189,13 +1209,14 @@ export class BridgeManager {
     return router.pending(device).filter(message => !this.hearing.has(message.id));
   }
 
-  private startLocalTurn(managed: Managed, message: BridgeMessage): void {
+  /** `instead`: the agent gets this text instead of the message that the turn is about. */
+  private startLocalTurn(managed: Managed, message: BridgeMessage, instead = false): void {
     managed.chain = managed.chain
-      .then(() => this.runLocalTurn(managed, message))
+      .then(() => this.runLocalTurn(managed, message, instead))
       .catch(error => { this.ctx.logger.warn(`turn failed: ${errorText(error)}`); });
   }
 
-  private async runLocalTurn(managed: Managed, message: BridgeMessage): Promise<void> {
+  private async runLocalTurn(managed: Managed, message: BridgeMessage, instead: boolean): Promise<void> {
     const { device } = this.config;
     const { router, binding } = managed;
     const open = (): boolean => !this.disposed && isOpen(router.turn(message.id, device)?.state ?? 'cancelled');
@@ -1215,7 +1236,8 @@ export class BridgeManager {
       const turn = router.turn(message.id, device)!;
       managed.lastOrigin = { origin: turn.origin, notify: turn.notify };
       await binding.submit({
-        message: router.message(message.id) ?? message, context: told, selection, steer: message.sender === 'human' || turn.mode === 'steer',
+        ...(instead ? { message, attempt: 'restart' } : { message: router.message(message.id) ?? message }),
+        context: told, selection, steer: message.sender === 'human' || turn.mode === 'steer',
       });
       router.acknowledge(device, context.map(item => item.id));
       router.updateTurn(message.id, device, { detail: 'Waiting for the agent.' });
@@ -1308,6 +1330,50 @@ export class BridgeManager {
     if (this.laptopNeeded()) void this.link?.kick();
   }
 
+  // ---- restarting this computer ----
+
+  get canRestart(): boolean { return this.config.restartScript !== undefined; }
+
+  /**
+   * Have this computer restarted for the agent of a chat, which goes on afterwards: its task stays open, so the desktop
+   * waits for this computer and starts the harness on it again. This returns only if the restart does not come.
+   */
+  async restartDevice(id: string, note: string, force: boolean, signal: AbortSignal): Promise<never> {
+    const { device, restartScript } = this.config;
+    const { router } = this.require(id);
+    const tasks = router.openTurns(device).filter(turn => turn.state === 'working');
+    const task = tasks.at(-1);
+    if (restartScript === undefined || task === undefined) throw new Error('there is no task of the shared chat to go on with');
+    const run = (...args: string[]): Promise<void> => runScript(this.ctx.get('shell'), restartScript, args, 60_000, 'restart');
+    const left: Restart = { conversation: id, task: task.messageId, note, uptime: uptime() };
+    await writeFile(this.restartFile, JSON.stringify(left));
+    try {
+      await run(...force ? ['force'] : []);
+      for (const turn of tasks) router.updateTurn(turn.messageId, device, { detail: `The ${device} is restarting. It goes on afterwards.` });
+      this.touch();
+      await new Promise<void>((done, stopped) => {
+        const timer = setTimeout(done, this.config.restartTimeoutMs ?? RESTART_MS);
+        signal.addEventListener('abort', () => { clearTimeout(timer); stopped(new Error('stopped')); }, { once: true });
+      });
+    } catch (error: unknown) {
+      if (signal.aborted) await run('abort').catch((problem: unknown) => { this.ctx.logger.warn(`could not take the restart back: ${errorText(problem)}`); });
+      if (!this.disposed) await rm(this.restartFile, { force: true });
+      throw error;
+    }
+    await rm(this.restartFile, { force: true });
+    throw new Error(`the ${device} has not restarted. Something on it may have prevented that`);
+  }
+
+  private get restartFile(): string { return join(this.config.dataDir, 'restart.json'); }
+
+  /** What an agent left for the time after a restart, if there has been one. It counts once. */
+  private async takeRestart(): Promise<Restart | undefined> {
+    const left = await readJson(this.restartFile).catch(() => undefined);
+    await rm(this.restartFile, { force: true });
+    return isRecord(left) && typeof left.conversation === 'string' && typeof left.task === 'string' && typeof left.note === 'string'
+      && typeof left.uptime === 'number' && uptime() < left.uptime ? left as unknown as Restart : undefined;
+  }
+
   private sweepDropped(managed: Managed): void {
     const dropped = managed.binding.sweepDropped()
       .filter(id => isOpen(managed.router.turn(id, this.config.device)?.state ?? 'cancelled'));
@@ -1327,6 +1393,23 @@ export class BridgeManager {
     }
     if (this.config.device === 'desktop') this.sweep();
     if (this.config.idle !== undefined && !this.retiring) void this.retireWhenIdle(this.config.idle);
+    void this.thawModel();
+  }
+
+  /** An agent that has heard nothing from its model for a while, although no tool is at work: perhaps the model is frozen. */
+  private async thawModel(): Promise<void> {
+    const { device } = this.config;
+    const waits = [...this.conversations.values()].some(({ router }) => router.openTurns(device).some(({ progress }) =>
+      progress !== undefined && progress.tool === undefined && Date.now() - Date.parse(progress.lastActivityAt) > SILENT_MODEL_MS));
+    if (!waits || this.thawing || this.gate?.thaw === undefined) return;
+    this.thawing = true;
+    try {
+      if (await this.gate.thaw()) this.ctx.logger.warn('the model was frozen and has been started again');
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`the model may be frozen, and could not be started again: ${errorText(error)}`);
+    } finally {
+      this.thawing = false;
+    }
   }
 
   /** Whether an agent here has something left to do, such as a reminder that waits in the background. The person's own chats count as well. */
@@ -1494,12 +1577,21 @@ export class BridgeManager {
     if (!changed) return;
     router.updateTurn(incoming.messageId, 'laptop', {
       ...(known.state === state && known.detail === detail ? {} : { state, detail: detail ?? '' }),
+      ...(this.concernsLead(router, known, state) ? { notify: true } : {}),
       ...(startedAt === undefined || known.startedAt === startedAt ? {} : { startedAt }),
       ...(finishedAt === undefined ? {} : { finishedAt }),
       ...(settlementId === undefined ? {} : { settlementId }),
       ...(progress === undefined ? {} : { progress }),
     });
     this.touch();
+  }
+
+  /**
+   * The desktop agent leads when a message goes to both. If the laptop cannot finish its part, for example because it
+   * was restarted, that agent has to know, or the work just stands still until the person looks.
+   */
+  private concernsLead(router: ConversationRouter, turn: TurnRecord, state: TurnRecord['state']): boolean {
+    return (state === 'failed' || state === 'interrupted') && turn.origin === 'human' && router.turn(turn.messageId, 'desktop') !== undefined;
   }
 
   /** The laptop no longer knows a turn it accepted, so its state was reset. Two passes rule out a race. */
@@ -1514,7 +1606,9 @@ export class BridgeManager {
         this.missing.set(turn.messageId, passes);
         if (passes < 3) continue;
         this.missing.delete(turn.messageId);
-        router.updateTurn(turn.messageId, 'laptop', { state: 'interrupted', detail: 'The laptop has no record of this task.' });
+        router.updateTurn(turn.messageId, 'laptop', {
+          state: 'interrupted', detail: 'The laptop has no record of this task.', ...(this.concernsLead(router, turn, 'interrupted') ? { notify: true } : {}),
+        });
         this.touch();
       }
     }
@@ -1678,6 +1772,7 @@ export class BridgeManager {
       outcome: turn.state,
       text: answer?.text ?? '',
       ...(turn.detail === undefined || turn.detail === '' ? {} : { detail: turn.detail }),
+      ...(this.concernsLead(managed.router, turn, turn.state) ? { asked: managed.router.message(turn.messageId)?.text ?? '' } : {}),
       ...(turn.progress === undefined ? {} : { steps: turn.progress.steps }),
       ...(files.length === 0 ? {} : { files }),
       ...(turn.finishedAt === undefined ? {} : { seconds: Math.max(0, Math.round((Date.parse(turn.finishedAt) - Date.parse(started)) / 1_000)) }),
@@ -1771,7 +1866,7 @@ export class BridgeManager {
 
   // ---- plumbing ----
 
-  private async addConversation(config: ConversationConfig): Promise<Managed> {
+  private async addConversation(config: ConversationConfig, restart?: Restart): Promise<Managed> {
     const { device } = this.config;
     const store = new JsonRouterStore(join(this.config.dataDir, `${config.id}.json`));
     const state = await store.load();
@@ -1812,10 +1907,16 @@ export class BridgeManager {
       config, router, store, binding, sentProjects: new Map(), chain: Promise.resolve(), unattendedTasks: 0, waiters: 0, lastOrigin: { origin: 'human', notify: false },
     };
     // Whatever was running here died with the previous process. Report it instead of silently rerunning it.
-    this.finishLocalTurn(managed, router.openTurns(device).map(turn => turn.messageId), {
+    const open = router.openTurns(device).map(turn => turn.messageId);
+    const back = restart !== undefined && open.includes(restart.task) ? router.message(restart.task) : undefined;
+    this.finishLocalTurn(managed, open.filter(id => id !== back?.id), back !== undefined ? { state: 'completed' } : {
       state: 'interrupted', detail: `The ${device} harness restarted before finishing.`,
     });
     this.conversations.set(config.id, managed);
+    if (back !== undefined) {
+      const text = `[The ${device} has restarted, as you wanted. Go on in this chat where you were.]\nYour note: ${restart!.note}`;
+      this.startLocalTurn(managed, { ...back, sender: otherDevice(device), kind: 'text', text, rawText: text, audience: device, channel: 'internal' }, true);
+    }
     return managed;
   }
 
@@ -2061,6 +2162,8 @@ export function describeReports(reports: readonly LaptopReport[]): string {
     return [[
       `[Laptop task ${OUTCOME_TEXT[report.outcome] ?? report.outcome}${facts === '' ? '' : ` (${facts})`}]`,
       report.detail,
+      report.asked === undefined ? undefined : `It was working on what the human wrote to both of you: "${report.asked.replace(/\s+/g, ' ').slice(0, 200)}". Its session still has everything it did. `
+        + 'If the human still needs that work, give it the next step with laptop_send, or finish it yourself. If not, end your turn without writing anything.',
       report.text === '' && report.outcome === 'completed' ? 'It ended without a final message. Ask it for a summary if you need one.' : report.text,
       report.files === undefined ? '' : filesHere(report.files).slice(1),
     ].filter(Boolean).join('\n')];

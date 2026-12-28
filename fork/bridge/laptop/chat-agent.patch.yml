@@ -45,6 +45,8 @@
           stopScript: '__LAPTOP_HOME__\bin\bridge-down.ps1'
           onlyWhile: __LAPTOP_HOME__\llm-control\started-by-chat
           keepModelWhile: ['http://127.0.0.1:4096/']
+        # The agent's tool restart_laptop: it goes on with its task afterwards.
+        restartScript: '__LAPTOP_HOME__\bin\restart-laptop.ps1'
         auth:
           tokenFile: __LAPTOP_HOME__\__LAPTOP_DATA__\agent.token
           noAuthFile: __LAPTOP_HOME__\__LAPTOP_DATA__\no-auth

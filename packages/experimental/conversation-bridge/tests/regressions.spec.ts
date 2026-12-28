@@ -662,6 +662,137 @@ describe('smaller ones', () => {
   });
 });
 
+describe('when the laptop cannot finish its part of a message to both', () => {
+  const broken = [() => { throw new Error('503: {"message":"the model is gone","type":"unavailable_error","code":503}'); }];
+  const lastNotice = (desktop: Bridge): string => inputs(desktop.agent()).find(text => text.includes('[Laptop task')) ?? '';
+
+  it('tells the desktop agent, which leads, and says what it was about', async () => {
+    const pair = await makePair();
+    await pair.startLaptop(broken);
+    const desktop = await pair.startDesktop([textResponse('I am on it.'), textResponse('I gave it the next step.')]);
+    desktop.manager.sendHuman('chat', { text: 'update both computers, and\ndesktop, watch the laptop' });
+    await until(() => texts(desktop).includes('I gave it the next step.'), 'the desktop goes on');
+    expect(lastNotice(desktop)).toMatch(/^\[Laptop task failed[^\]]*\]\n503: the model is gone\nIt was working on what the human wrote to both of you: "update both computers, and desktop, watch the laptop"\. .*end your turn without writing anything\.$/m);
+    await pause(60);
+    expect(turnCount(desktop.agent())).toBe(2);
+  });
+
+  it.each([
+    ['the message was for the laptop alone', '@laptop update yourself', broken, 0],
+    ['the person stopped it', 'update both computers', ['hang'] as ['hang'], 1],
+  ])('but not when %s', async (_when, text, responses, answers) => {
+    const pair = await makePair();
+    await pair.startLaptop(responses);
+    const desktop = await pair.startDesktop([textResponse('I am on it.')]);
+    desktop.manager.sendHuman('chat', { text });
+    await until(() => ['failed', 'working'].includes(turnOf(desktop)?.state ?? ''), 'the laptop has begun');
+    if (answers === 1) await desktop.manager.interrupt('chat');
+    await settled(desktop);
+    await pause(80);
+    expect([turnCount(desktop.agent()), lastNotice(desktop)]).toEqual([answers, '']);
+  });
+});
+
+it('starts the model again when an agent has waited for it for too long', async () => {
+  let frozen = 0;
+  let shell!: StubShell;
+  const server = await listen((request, response) => {
+    if (request.url === '/slots') { frozen += 1; response.end('[{"id_task":1,"is_processing":true}]'); } else response.writeHead(shell.commands.at(-1)?.endsWith("'off'") === true ? 500 : 200).end();
+  });
+  const model = { provider: 'mock', model: 'mock', healthUrl: `${server}/health` };
+  const pair = await makePair({ laptopConfig: { modelControl: {
+    scriptPath: 'C:\\bin\\switch.ps1', args: ['muse'], releaseArgs: ['off'], routes: [model], defaultRoute: model, pollIntervalMs: 5, frozenAfterMs: 1,
+  } } });
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  let later = 0;
+  const now = Date.now.bind(Date);
+  vi.spyOn(Date, 'now').mockImplementation(() => now() + later);
+  const laptop = await pair.startLaptop(['hang'], async ctx => { await ctx.plugin(StubShell); shell = ctx.shell as StubShell; });
+  await laptop.manager.acceptTurn({
+    conversation: { id: 'chat', title: 'Chat', sessionId: 'laptop-session' }, context: [], mode: 'turn', origin: 'human',
+    message: { id: 'task', conversation_id: 'chat', sender: 'human', kind: 'text', text: 'Think.' },
+  });
+  await until(() => laptop.manager.turns('chat')[0]?.state === 'working', 'it waits for the model');
+  const pass = async (waited: number): Promise<void> => { later = waited; vi.advanceTimersByTime(5_000); await pause(60); };
+  await pass(60_000);
+  expect(frozen).toBe(0);
+  await pass(100_000);
+  expect([frozen, shell.commands.length]).toEqual([1, 0]);
+  await pass(105_000);
+  await until(() => shell.commands.length === 2, 'off and on again');
+  expect(shell.commands.map(command => command.split("' '")[1])).toEqual(["off'", "muse'"]);
+});
+
+describe('when the laptop\'s agent has the laptop restarted', () => {
+  const NOTE = 'The driver is installed. Check it, then write the final report.';
+  const ask = (args = {}) => toolCallResponse('call', 'restart_laptop', { note: NOTE, ...args });
+  const setUp = async (onRun: StubShell['onRun'] = () => ({ exitCode: 0 }), config = {}) => {
+    const pair = await makePair({ laptopConfig: { restartScript: 'C:\\bin\\restart.ps1', ...config } });
+    const file = join(pair.laptopConfig.dataDir, 'restart.json');
+    let shell!: StubShell;
+    const start = (...responses: Parameters<typeof pair.startLaptop>[0] & object) => pair.startLaptop(responses, async ctx => {
+      await ctx.plugin(StubShell);
+      shell = ctx.shell as StubShell;
+      shell.onRun = onRun;
+    });
+    return { ...pair, file, start, ran: () => shell.commands.map(command => command.replace(/^& '.*?'\s*/, '')) };
+  };
+
+  it('it goes on afterwards with its own note, and the person gets the answer to the same task', async () => {
+    const { file, start, startDesktop, ran } = await setUp();
+    const laptop = await start(ask());
+    const desktop = await startDesktop();
+    desktop.manager.sendHuman('chat', { text: '@laptop update the driver, restart, and report' });
+    await until(() => turnOf(desktop)?.detail === 'The laptop is restarting. It goes on afterwards.', 'the desktop knows');
+    expect([turnOf(desktop)?.state, ran()]).toEqual(['working', ['']]);
+    await laptop.stop();
+    const left = JSON.parse(await readFile(file, 'utf8')) as { note: string; uptime: number };
+    // The computer has been on for a shorter time than before.
+    await writeFile(file, JSON.stringify({ ...left, uptime: Number.MAX_SAFE_INTEGER }));
+    const back = await start(textResponse('The driver works.'));
+    await until(() => turnOf(desktop)?.state === 'completed', 'done', 8_000);
+    expect(inputs(back.agent()).at(-1)).toContain(`[The laptop has restarted, as you wanted. Go on in this chat where you were.]\nYour note: ${NOTE}`);
+    expect(texts(desktop)).toEqual(['update the driver, restart, and report', 'The driver works.']);
+    expect(desktop.manager.turns('chat')).toHaveLength(1);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it('a harness that was only started again reports the task as interrupted, as always', async () => {
+    const { file, start, startDesktop } = await setUp();
+    const laptop = await start(ask());
+    const desktop = await startDesktop();
+    desktop.manager.sendHuman('chat', { text: '@laptop restart' });
+    await until(() => existsSync(file) && turnOf(desktop)?.detail?.includes('restarting') === true, 'restarting');
+    await laptop.stop();
+    await start();
+    await until(() => turnOf(desktop)?.state === 'interrupted', 'interrupted', 8_000);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it('it is told when somebody sits there, or when no restart comes, and can go on at once', async () => {
+    const { file, start, startDesktop, ran } = await setUp(() => ran().at(-1) === "'force'" ? { exitCode: 0 } : { exitCode: 1, stderr: 'Somebody is signed in.' }, { restartTimeoutMs: 30 });
+    const laptop = await start(ask(), ask({ signed_in_ok: true }), textResponse('It did not restart.'));
+    const desktop = await startDesktop();
+    desktop.manager.sendHuman('chat', { text: '@laptop restart' });
+    await until(() => texts(desktop).includes('It did not restart.'), 'its report');
+    const results = laptop.agent()!.session.snapshotEvents().flatMap(event => event.type === 'tool/result' ? [JSON.stringify(event.data.message.content)] : []);
+    expect(results[0]).toContain('Somebody is signed in.');
+    expect(results[1]).toContain('the laptop has not restarted');
+    expect([ran(), existsSync(file)]).toEqual([['', "'force'"], false]);
+  });
+
+  it('the person can take it back', async () => {
+    const { file, start, startDesktop, ran } = await setUp();
+    await start(ask());
+    const desktop = await startDesktop();
+    desktop.manager.sendHuman('chat', { text: '@laptop restart' });
+    await until(() => turnOf(desktop)?.detail?.includes('restarting') === true, 'restarting');
+    await desktop.manager.interrupt('chat');
+    await until(() => ran().length === 2 && !existsSync(file), 'taken back');
+    expect([turnOf(desktop)?.state, ran()]).toEqual(['cancelled', ['', "'abort'"]]);
+  });
+});
+
 it('never reports a task as finished without its answer', async () => {
   const pair = await makePair();
   let gate!: ReturnType<typeof gateTool>;

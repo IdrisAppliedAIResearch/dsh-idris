@@ -24,7 +24,19 @@
     "chat": "http://127.0.0.1:4100",
     "chatData": "~/agent-channel/harness-data",
     "phonePage": "http://127.0.0.1:4098",
-    "bench": "~/agent-channel/scenarios"
+    "bench": "~/agent-channel/scenarios",
+    "pages": [
+      "https://desktop.example.ts.net:8446/group/",
+      "https://desktop.example.ts.net:8445/",
+      "http://127.0.0.1:4098/api/status"
+    ],
+    "laptopPages": [
+      "https://desktop.example.ts.net:8446/api/state",
+      "https://desktop.example.ts.net:8445/"
+    ],
+    "closed": [
+      9230
+    ]
   },
   "private": {
     "words": [

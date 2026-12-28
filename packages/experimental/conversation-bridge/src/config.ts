@@ -37,6 +37,8 @@ export interface ModelControlConfig {
   readonly defaultRoute: ModelRouteConfig;
   readonly timeoutMs?: number;
   readonly pollIntervalMs?: number;
+  /** So long a model may stand still over a request before it is started again. A minute if not given. */
+  readonly frozenAfterMs?: number;
 }
 
 export interface DesktopModelConfig {
@@ -125,6 +127,13 @@ export interface Config {
   readonly desktopModel?: DesktopModelConfig;
   readonly modelControl?: ModelControlConfig;
   readonly idle?: IdleConfig;
+  /**
+   * Fixed script that restarts this computer. With it, the agent of a chat can have it restarted and goes on afterwards. It is
+   * called with `force` if the person has agreed although somebody is signed in, and with `abort` to take it back.
+   */
+  readonly restartScript?: string;
+  /** So long the restart may take to begin, for tests. */
+  readonly restartTimeoutMs?: number;
   /** Agent preset for the chats' sessions on this device, if not the harness's default. */
   readonly preset?: string;
   readonly peer?: PeerConfig;
@@ -180,8 +189,11 @@ export const Config: z<Config> = z.object({
     defaultRoute: modelRouteSchema,
     timeoutMs: optional(positive()),
     pollIntervalMs: optional(positive()),
+    frozenAfterMs: optional(positive()),
   }).default(absent),
   idle: z.object({ minutes: positive(), stopScript: text(), keepModelWhile: z.array(text()).default([]), onlyWhile: optional(text()) }).default(absent),
+  restartScript: optional(text()),
+  restartTimeoutMs: optional(positive()),
   preset: optional(text()),
   peer: z.object({
     baseUrl: optional(text()),
@@ -225,7 +237,7 @@ export function validateConfig(config: Config): void {
   }
   const { peer, modelControl: control, desktopModel } = config;
   for (const path of [
-    config.dataDir, config.defaultCwd, config.receivedFilesDir, config.groupUiDir, control?.scriptPath, config.idle?.stopScript, config.idle?.onlyWhile, config.serve?.command, config.serve?.signInFile,
+    config.dataDir, config.defaultCwd, config.receivedFilesDir, config.groupUiDir, control?.scriptPath, config.idle?.stopScript, config.restartScript, config.idle?.onlyWhile, config.serve?.command, config.serve?.signInFile,
     peer?.tokenFile, peer?.ssh?.command, peer?.ssh?.keyFile, peer?.ssh?.knownHostsFile,
     config.auth?.tokenFile, config.auth?.noAuthFile,
   ]) {

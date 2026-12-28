@@ -99,6 +99,7 @@ description: Use when asked to check a new release of installed software, decide
   3. The chat plugin still fits, in the folder of dsh-idris:
      `node node_modules/typescript/bin/tsc -p packages/experimental/conversation-bridge/tsconfig.installed.json --noEmit`
   4. `python __HOME__\llm-control\laptop\sync-laptop.py apply` gives the laptop the same state.
+  5. `python __HOME__\agent-channel\playbook\scripts\check_all.py` must end with "Everything works."
 - **Desktop Controls / phone UI** — `__HOME__\llm-control` (`phone-control.py`, port 4098);
   see the update-desktop-ui skill for its edit/deploy workflow.
 

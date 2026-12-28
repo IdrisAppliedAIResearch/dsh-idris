@@ -202,7 +202,8 @@ Begin with `context.py now`, which changes nothing.
 
 | What | Command | Good looks like this |
 | --- | --- | --- |
-| The plugin | Commands in [HARNESS-BRIDGE.md](../HARNESS-BRIDGE.md) | 196 tests pass. `STRESS_COUNT=40` adds 280 rounds of random use with outages, stops and restarts, and found three rare bugs. The types fit the source and the installed DSH. |
+| Everything at once, after every update | `check_all.py` | A minute later: `Everything works.` It opens all pages on both devices, tries the ports that must be closed, asks the lock, and has both agents answer. |
+| The plugin | Commands in [HARNESS-BRIDGE.md](../HARNESS-BRIDGE.md) | All tests pass. `STRESS_COUNT=40` adds 280 rounds of random use with outages, stops and restarts, and found three rare bugs. The types fit the source and the installed DSH. |
 | Speed | `context.py now` | Reads 1,300 to 1,400 tokens/s and writes 33 to 35. The number outside the GPU does not grow while reading. |
 | Pictures | `pictures.py` | True descriptions. 18 to 30 s each with the tower in normal memory, 2 s on the GPU. Text is as fast afterwards. |
 | An ordinary laptop again | `idle_test.py` | A minute after the limit: agent and model gone, 0 MiB on the GPU, nothing keeps it awake. The next answer comes after 37 s, or about a minute if the laptop has fallen asleep meanwhile, or 20 s if only the agent has to start. |
@@ -313,6 +314,13 @@ All of these happened.
 | Voice input refuses a WAV file | It wants 16 kHz, one channel, 16 bits and the plain header of 44 bytes | Write the file again, as in `laptop_dsh.py` |
 | The home screen shows a letter instead of the icon | DSH had no icon and sent it with the wrong type | A PNG, sent as `image/png` |
 | A sandboxed agent can leave its sandbox, and nothing shows it | DSH's inspector (`experimental-inspector`, port 9230) runs any code inside DSH for every program on the PC, without a sign-in. The sandbox limits writing, not the network | Off in the web profile. After every upgrade: `curl http://127.0.0.1:9230/json/version` must fail on both devices |
+| Deleting a conversation in DSH fails with "still being written by another process", although it is idle | DSH opens a conversation on its first use, throws the handle away, and so can never close it again (`agent.ts` of its session controller, three places) | It goes after a restart of DSH. Chats are not affected: the plugin keeps its handles and closes them |
+| The laptop's agent restarts the laptop, promises to go on afterwards, and nothing happens | Nothing starts at boot there, and its task counts as done | Its tool `restart_laptop` leaves the task open and a note in `harness-data\restart.json`. The desktop starts it again, and it goes on with the note. Measured: 3 min 9 s from the order to the answer |
+| The agent updates Node on its own device, stops in the middle, and Node is gone. The chat cannot start it again: "DSH did not start on the laptop" | The installer ends every program that uses Node, also DSH. As a child of the agent it then ends itself, after it has removed the old version | The laptop's `winget` starts installers outside the agent. If it has happened: run the installer from `C:\agent-tools\tmp\WinGet` over SSH (`msiexec /i ... /qn`); the agent then starts by itself |
+| After an update of the NVIDIA driver the agent never answers again, although the model server says `ok` | The driver has taken the GPU away from the running server. It accepts requests and computes nothing: 0 MiB, 0 % in `nvidia-smi`, and `/slots` never changes | The plugin watches `/slots` while an agent waits, and starts such a model again |
+| The model is back after 40 s, but the task has failed with `503: Loading model` | DSH repeats a request five times within 15 s, and then the task ends | `retryPolicy` of the laptop's model routes in `phone-dsh.patch.yml`: up to three minutes |
+| An installer without a window hangs for half an hour | It waits for a window that nobody can see | The laptop's `winget` watches how much its installer works, and stops one that has done nothing for six minutes |
+| After an update, the desktop's model fails with `upstream command exited prematurely`, and every new start is refused with "Another action is still running" | An agent had started the model from its own script. Started that way, it cannot write to any temp folder (why is not known) and ends at once. Desktop Controls went on waiting for it, up to 15 minutes | `llm-control\ask-controls.ps1 start <model>` has Desktop Controls start it. A start whose service has gone now ends at once |
 
 **Testing and deploying**
 
@@ -388,7 +396,7 @@ Every step passes the unit tests and one short bench run before the next.
 | Copied DSH | `sync-laptop.py` | `AppData\Roaming\npm\node_modules` | The laptop's earlier DSH was kept there as `dsh-before-<date>` |
 | Tasks that started by themselves | The saved XML files | | `Register-ScheduledTask <name> -Xml (Get-Content <name>.xml -Raw) -Force` |
 | Power, reachability | | | Step 3 with the old values; `tailscale set --unattended=false` |
-| Lock with Face ID or a password, if you use [owner-lock](https://github.com/IdrisAppliedAIResearch/owner-lock) | Its folder; what runs is in `%LOCALAPPDATA%\owner-lock` | One of its own, if you want it there too | `node switch.mjs off`, which takes the laptop along, and `node install\guards.mjs undo` for the guards |
+| Lock with Face ID or a password, if you use [owner-lock](https://github.com/IdrisAppliedAIResearch/owner-lock) | Its folder; what runs is in `%LOCALAPPDATA%\owner-lock` | One of its own, if you want it there too. It starts and ends with the pages | `node switch.mjs off`, which takes the laptop along, for the laptop alone `node laptop\laptop.mjs off`; `node install\guards.mjs undo` for the guards |
 | Permissions of the home folder | | | `withdraw-sandbox-label.ps1 -Folder <folder> -Restore <file>` |
 
 More places, the ports and the security rules are in [HARNESS-BRIDGE.md](../HARNESS-BRIDGE.md).

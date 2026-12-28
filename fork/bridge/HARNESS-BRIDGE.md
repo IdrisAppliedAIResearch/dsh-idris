@@ -19,9 +19,13 @@ The chat is a DSH plugin, `packages/experimental/conversation-bridge` in the Dee
 | Laptop on, its DSH not running | The desktop starts it over SSH, in your session if you are signed in, otherwise without a desktop. It is the same DSH that you start from Desktop Controls. |
 | No model loaded on the laptop | Muse Glimmer is started. Another healthy model is used as it is. A loading model is waited for. |
 | Model cannot start | The task fails with the script's reason, for example VRAM in use. |
+| The laptop's model is started again in the middle of a task, or its graphics driver is updated | The agent waits for it for up to three minutes and goes on where it was. A model that takes requests but computes nothing is noticed after about two and a half minutes and started again. One that you have stopped yourself stays off. |
 | Laptop busy | The desktop agent's extra messages are refused, unless it is correcting the running task or queueing another. Yours reach the running task at its next step. |
 | You write "stop" while an agent works | It stops at once, like with the stop button. |
+| The laptop's agent has to restart the laptop, for example after updates | It uses `restart_laptop` with a note for itself. Its task stays open, the desktop waits for the laptop and starts its DSH again, and the agent goes on with its note. That takes about three minutes. It refuses while somebody is signed in and the screen is not locked, unless you agree. "Stop" during the countdown of 12 seconds takes it back. |
 | Laptop harness or device restarts mid-task | The task is reported as interrupted. It is never rerun on its own. |
+| The laptop cannot finish its part of a message to both agents | The desktop agent is told what it was about, and gives the laptop the next step if you still need it. |
+| An agent has stopped halfway, and nobody goes on for a minute and a half | You get a notification that leads to the chat. There, the task can be repeated with a tap. |
 | Laptop unreachable mid-task | The task stays open. The desktop agent is told after 10 minutes, and gets the result if the laptop returns. |
 | Desktop DSH restarts mid-task | The laptop keeps working. The result is delivered when DSH is back. |
 | Laptop without work for 30 minutes | It becomes an ordinary laptop again: DSH stops, and the model is unloaded if a chat had loaded it and OpenCode is not running. A reminder, other background work, and anything you do in that DSH yourself keep it on. The next task starts everything again, which takes 30 to 60 seconds. Set `idle` in the laptop's plugin settings to change this. |
@@ -102,7 +106,7 @@ cd packages/experimental/conversation-bridge; node ../../../node_modules/tsdown/
 python __HOME__\agent-channel\deploy_bridge.py both
 ```
 
-The tests include random but repeatable use with outages, stops and restarts; set `STRESS_COUNT=40` for a longer run after changing anything about delivery. `tsconfig.installed.json` checks the plugin against the installed DSH release, which can be older than the source tree. Run it before every deployment and after every DSH upgrade. `deploy_bridge.py app` publishes only the chat app, which is live at once. Deployment keeps one earlier plugin in `agent-channel\rollback`, which `--rollback` reinstalls, and restarts nothing: restart DSH from Desktop Controls, and the laptop with `bridge-down.ps1` (it starts again when needed).
+The tests include random but repeatable use with outages, stops and restarts; set `STRESS_COUNT=40` for a longer run after changing anything about delivery. `tsconfig.installed.json` checks the plugin against the installed DSH release, which can be older than the source tree. Run it before every deployment and after every DSH upgrade. `playbook\scripts\check_all.py` then shows in a minute whether everything works together on both devices. `deploy_bridge.py app` publishes only the chat app, which is live at once. Deployment keeps one earlier plugin in `agent-channel\rollback`, which `--rollback` reinstalls, and restarts nothing: restart DSH from Desktop Controls, and the laptop with `bridge-down.ps1` (it starts again when needed).
 
 The laptop's DSH and OpenCode are copies of the desktop's, and the laptop's end of the chat is added to that DSH. `llm-control\laptop\sync-laptop.py` shows what differs, and copies it with `apply`. How all of this was built and tested, and how to add another device, is in [playbook/README.md](playbook/README.md).
 
