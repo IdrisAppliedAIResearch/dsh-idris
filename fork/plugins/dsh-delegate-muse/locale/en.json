@@ -1,0 +1,1 @@
+{ "meta": { "title": "Delegate Muse", "description": "Adds delegate_muse: batched local subagents pinned to Muse Glimmer 1.5 30B, 5 lanes at a 300,000-token ceiling, with a hard worker-count cap." } }

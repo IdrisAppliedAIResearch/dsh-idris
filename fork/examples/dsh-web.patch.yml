@@ -1,0 +1,54 @@
+# For ~/.dsh/profiles/web/cordis.patch.yml, the profile of the DSH page. New plugins need an "insert" list.
+- insert:
+    # ask: every removal waits for your approval. never: refuses all. judge: see dsh-headless.patch.yml.
+    - id: removal-approvals
+      name: "@idris/dsh-removal-approvals"
+      config:
+        policy: ask
+    - id: research-tools
+      name: "@idris/dsh-research-tools"
+      config:
+        blockWebTools: false
+    - id: browser-tools
+      name: "@idris/dsh-browser-tools"
+      config:
+        posture: interactive
+    # Tells the model which model it is, so that AGENTS.md can have a section for each.
+    - id: parent-model
+      name: "@idris/dsh-parent-model"
+      config:
+        enabled: true
+    # What a picture costs each local model. Your models go into its PRICING table.
+    - id: image-pricing
+      name: "@idris/dsh-image-pricing"
+      config:
+        enabled: true
+        provider: local
+    # Dictation on the CPU. The first use downloads the model.
+    - id: stt-whisper
+      name: "@idris/dsh-stt-whisper"
+      config:
+        dataRoot: !!js dshHomePath('speech-to-text', 'whisper')
+        model: turbo
+        precision: int8
+    # The next two are for a local model that several agents share.
+    - id: teammate-ceiling
+      name: "@idris/dsh-teammate-ceiling"
+      config:
+        enabled: true
+        mainModel: muse-glimmer
+        teammateModel: muse-glimmer-subagent
+        teammateProvider: local
+        spawnProvider: spawn
+    - id: delegate-muse
+      name: "@idris/dsh-delegate-muse"
+      config:
+        provider: local
+        model: muse-glimmer
+        childProvider: spawn
+        maxWorkers: 5
+        subagentMaxRunning: 5
+        subagentContextWindow: 300000
+- id: speech-to-text
+  config:
+    defaultProvider: whisper-local

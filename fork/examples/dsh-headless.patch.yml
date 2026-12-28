@@ -1,0 +1,24 @@
+# For ~/.dsh/profiles/headless/cordis.patch.yml, the profile of runs that nobody watches.
+- insert:
+    # judge: deletes what this run itself made in a scratch folder, and leaves everything else for you to decide
+    # (~/.dsh/removal-judge/pending.jsonl). Protected places can be added, never taken away.
+    - id: removal-approvals
+      name: "@idris/dsh-removal-approvals"
+      config:
+        policy: judge
+        protectedPrefixes:
+          - 'C:\Users\you\Projects'
+        scratchRoots:
+          - 'C:\Users\you\AppData\Local\Temp\dsh-'
+        subagentPolicy: never
+    - id: research-tools
+      name: "@idris/dsh-research-tools"
+      config:
+        blockWebTools: false
+    # unattended: only the allow list of browser-policy.json, and nothing that changes anything.
+    # A label of its own, because two processes must not write one journal.
+    - id: browser-tools
+      name: "@idris/dsh-browser-tools"
+      config:
+        posture: unattended
+        label: dsh-headless

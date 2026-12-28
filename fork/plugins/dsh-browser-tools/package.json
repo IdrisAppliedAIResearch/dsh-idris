@@ -1,0 +1,9 @@
+{
+  "name": "@idris/dsh-browser-tools",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "description": "Machine-local DSH plugin: sandboxed browser tools (browser_open/snapshot/act/find/extract/screenshot/status) with the security policy from research\\20261212-browser-plugin-security-design.md. Thin adapter — the engine lives in llm-control\\browser-tools (imported by file URL, the dsh-research-tools pattern).",
+  "main": "index.js"
+}

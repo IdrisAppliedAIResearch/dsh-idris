@@ -1,0 +1,9 @@
+{
+  "name": "@idris/dsh-removal-approvals",
+  "version": "0.1.0",
+  "description": "Machine-local DSH plugin: full access for ordinary work, gated removals. Policies: ask (default, one-shot user approval per removal), never (fail-closed), off (ungated; the explicit approved_removal tool still asks), judge (pure-code AUTO/REVIEW verdicts - AUTO only for the run's own scratch, REVIEW escalates or leaves + logs everything else). Port of the OpenCode removal-approvals plugin (removal-approvals.js in the opencode plugins dir).",
+  "type": "module",
+  "main": "index.js",
+  "private": true,
+  "license": "AGPL-3.0-or-later"
+}

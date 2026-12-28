@@ -1,0 +1,13 @@
+{
+  "name": "@idris/dsh-delegate-muse",
+  "version": "1.0.0",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "description": "Forced local delegation: delegate_muse batch tool pinned to Muse Glimmer 1.5 30B, 5 lanes at a 300,000-token ceiling with an enforced worker cap.",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": ["index.js", "locale/*.json"]
+}

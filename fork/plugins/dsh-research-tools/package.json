@@ -1,0 +1,9 @@
+{
+  "name": "@idris/dsh-research-tools",
+  "version": "0.1.0",
+  "description": "Machine-local DSH plugin: local research tool suite (research_search / research_fetch / research_browser / career_jobs / research_status) backed by llm-control\\research\\core.mjs. Port of the OpenCode research-tools.js plugin (~\\.config\\opencode\\plugins\\research-tools.js).",
+  "type": "module",
+  "main": "index.js",
+  "private": true,
+  "license": "AGPL-3.0-or-later"
+}
