@@ -102,6 +102,11 @@ export interface IdleConfig {
 export interface ServeConfig {
   readonly command: string;
   readonly httpsPort: number;
+  /**
+   * A file of a sign-in that can stand in front of the chat: `{ "on": true,
+   * "doors": { "chat": 4122 } }`. While it is on, the address leads to that port.
+   */
+  readonly signInFile?: string;
 }
 
 export interface Config {
@@ -200,7 +205,7 @@ export const Config: z<Config> = z.object({
     maxUnattendedTasks: optional(positive()),
     desktopFirstMs: optional(positive()),
   }).default(absent),
-  serve: z.object({ command: text(), httpsPort: positive() }).default(absent),
+  serve: z.object({ command: text(), httpsPort: positive(), signInFile: optional(text()) }).default(absent),
   auth: z.object({ tokenFile: text(), noAuthFile: text() }).default(absent),
 }) as unknown as z<Config>;
 
@@ -222,7 +227,7 @@ export function validateConfig(config: Config): void {
   }
   const { peer, modelControl: control, desktopModel } = config;
   for (const path of [
-    config.dataDir, config.defaultCwd, config.receivedFilesDir, config.groupUiDir, control?.scriptPath, config.idle?.stopScript, config.idle?.onlyWhile, config.serve?.command,
+    config.dataDir, config.defaultCwd, config.receivedFilesDir, config.groupUiDir, control?.scriptPath, config.idle?.stopScript, config.idle?.onlyWhile, config.serve?.command, config.serve?.signInFile,
     peer?.tokenFile, peer?.ssh?.command, peer?.ssh?.keyFile, peer?.ssh?.knownHostsFile,
     config.auth?.tokenFile, config.auth?.noAuthFile,
   ]) {

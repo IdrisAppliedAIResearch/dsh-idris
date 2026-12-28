@@ -36,6 +36,8 @@
         serve:
           command: C:\Program Files\Tailscale\tailscale.exe
           httpsPort: 8446
+          # The sign-in with Face ID, if it is installed. While it is on, the address leads to it instead of to the chat.
+          signInFile: __HOME__\AppData\Local\owner-lock\live\live.json
         auth:
           tokenFile: __HOME__\agent-channel\ui.token
           noAuthFile: __HOME__\agent-channel\no-auth

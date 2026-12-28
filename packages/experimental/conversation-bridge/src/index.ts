@@ -1,8 +1,8 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { Config, validateConfig } from './config.ts';
 import { BridgeHttpServer } from './http.ts';
-import { GuardedProcess } from './link.ts';
 import { BridgeManager } from './manager.ts';
+import { publish } from './publish.ts';
 import { registerTools } from './tools.ts';
 
 export const name = 'conversation-bridge';
@@ -22,37 +22,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     throw error;
   }
   registerTools(ctx, manager);
-  const stopServing = config.serve === undefined ? undefined : publish(ctx, config.serve, config.port);
+  const stopServing = config.serve === undefined ? undefined : publish(config.serve, config.port, message => { ctx.logger.warn(message); });
   ctx.effect(() => async () => {
     stopServing?.();
     await http.stop();
     await manager.dispose();
   }, 'conversation-bridge.dispose()');
-}
-
-/**
- * Publish the chat on the tailnet while this process runs. Running it as the
- * signed-in user matters: a serve session owned by SYSTEM locks everyone else
- * out of the Tailscale CLI.
- */
-function publish(ctx: Context, serve: NonNullable<Config['serve']>, port: number): () => void {
-  let stopped = false;
-  let process: GuardedProcess | undefined;
-  let timer: NodeJS.Timeout | undefined;
-  const start = (): void => {
-    process = new GuardedProcess(serve.command, ['serve', `--https=${serve.httpsPort}`, `http://127.0.0.1:${port}`], output => {
-      if (stopped) return;
-      ctx.logger.warn(`tailnet publishing stopped: ${output.slice(-300)}`);
-      timer = setTimeout(start, 30_000);
-      timer.unref();
-    });
-  };
-  start();
-  return () => {
-    stopped = true;
-    clearTimeout(timer);
-    process?.stop();
-  };
 }
 
 export { Config } from './config.ts';

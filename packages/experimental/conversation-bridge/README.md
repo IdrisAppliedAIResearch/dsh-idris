@@ -40,7 +40,7 @@ A message can carry files: a document from the person, up to 25 MB (`kind: "file
 
 ## Configuration
 
-See `src/config.ts`. `preset` names the agent preset for the chats' sessions, so that they can have fewer tools than the person's own. `idle` stops the harness after a time without work and unloads the model that a chat had loaded. Any session at work counts, the person's own included, and with `onlyWhile` it applies only while that file exists: a harness that the person started stays on. Listeners must be loopback, paths absolute, and script arguments plain words. Message text never reaches a command line. `allowedHosts` lists the names the chat app may be served under. Requests from any other origin are refused, with or without a login.
+See `src/config.ts`. `preset` names the agent preset for the chats' sessions, so that they can have fewer tools than the person's own. `idle` stops the harness after a time without work and unloads the model that a chat had loaded. Any session at work counts, the person's own included, and with `onlyWhile` it applies only while that file exists: a harness that the person started stays on. Listeners must be loopback, paths absolute, and script arguments plain words. Message text never reaches a command line. `allowedHosts` lists the names the chat app may be served under. `serve` puts the chat on the tailnet. With `serve.signInFile`, a sign-in can stand in front of it: while that file says `"on": true`, the address leads to the port `doors.chat` in it, within some seconds and without a restart. If the file cannot be read, the address leads nowhere. Requests from any other origin are refused, with or without a login.
 
 ## Model Experience
 
