@@ -154,6 +154,7 @@ class Person:
         self.answered = set()
         self.trouble = None
         self.allowed = []
+        self.missed = []
         self.restarted_after = 0
 
     def find_chat(self):
@@ -343,6 +344,12 @@ def wait_until(person, what, limit):
             return True
         if what == "laptop_busy" and laptop:
             return True
+        if what in ("laptop_tool", "laptop_busy", "question"):
+            # They were faster than this looks, or asked in an ordinary answer. A person would write their message all the same.
+            quiet_since = None if desktop or laptop else quiet_since or time.time()
+            if quiet_since and time.time() - quiet_since > 30:
+                person.missed.append(what)
+                return True
         if what in ("idle", "my turn"):
             if "ask_user_question" in pending:
                 person.pick_answer()
@@ -596,7 +603,7 @@ def record(name, person, folder, started, finished):
         "laptop_tools": sum(r[1] == "laptop" for r in calls),
         "errors": {w: sum(r[1] == w and r[2] == "ERROR" for r in rows) for w in ("desktop", "laptop")},
         "outcomes": [t["state"] for t in turns if t["device"] == "laptop"],
-        "allowed": person.allowed, "waiting_for_permission": person.permissions,
+        "allowed": person.allowed, "too_late_for": person.missed, "waiting_for_permission": person.permissions,
         "stuck_on": person.state()[3] if not finished else [],
     }
     (folder / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
