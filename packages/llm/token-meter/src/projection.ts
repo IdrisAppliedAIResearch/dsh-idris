@@ -36,7 +36,7 @@ export interface ContextPressureProjection {
   pressureTokens?: number
   /**
    * What the NEXT request's prompt would cost: {@link pressureTokens} plus the
-   * heuristic repricing of everything the surface gained or lost since that
+   * route-priced repricing of everything the surface gained or lost since that
    * sample. Only the delta is estimated, so the figure stays anchored to the
    * provider while still reacting the moment a compaction shadows a span —
    * which `pressureTokens` alone cannot do, since compaction reports no usage
@@ -45,6 +45,10 @@ export interface ContextPressureProjection {
   projectedTokens?: number
   /** Newest recorded route capacity; absent when no adapter advertised one. */
   contextWindow?: number
+  /** Route-priced cost of image occurrences, including placeholder text when offloaded. */
+  imageTokens?: number
+  /** Fixed-heuristic cost of image references, used to separate images from message composition. */
+  imageHeuristicTokens?: number
 }
 
 /**

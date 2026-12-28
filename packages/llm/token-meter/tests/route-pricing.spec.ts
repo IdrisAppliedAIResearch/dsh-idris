@@ -11,6 +11,7 @@ import { Session, SessionId, canonicalHeader } from '@deepseek-ai/dsh-session'
 import type { EpochHeader } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
+import { CompactionId } from '@deepseek-ai/dsh-compaction'
 import { estimateContent, estimateMessage } from '../src/estimate.ts'
 
 /** Adapter double declaring fixed per-occurrence image prices for one route. */
@@ -92,12 +93,18 @@ async function harness(pricing: (model: string) => LlmImageRequestPricing | unde
 }
 
 /** Route price of one image-bearing message under the fixed pricing double. */
+function withoutImages(message: Message): Message {
+  return { ...message, content: message.content.filter(block => block.type !== 'image') }
+}
+
 function routedMessageTokens(message: Message): number {
-  const imageFree = estimateMessage({
-    ...message,
-    content: message.content.filter(block => block.type !== 'image'),
-  })
-  return imageFree + VISUAL_TOKENS + estimateContent([{ type: 'text', text: HANDLE_TEXT }])
+  return estimateMessage(withoutImages(message)) + VISUAL_TOKENS + estimateContent([{ type: 'text', text: HANDLE_TEXT }])
+}
+
+function pressure(ctx: Context, session: Session) {
+  const value = ctx.sessionProjections.snapshot(session).values.contextPressure
+  if (value === undefined) throw new Error('contextPressure projection is not registered')
+  return value
 }
 
 function appendSuccessfulCall(session: Session, value: EpochHeader, usage?: TokenUsage): void {
@@ -296,5 +303,100 @@ describe('request projection pricing', () => {
     }))
     expect(measurement.nodes[0]!.tokens)
       .toBe(imageFree + VISUAL_TOKENS + estimateContent([{ type: 'text', text: HANDLE_TEXT }]))
+  })
+})
+
+describe('route-priced context occupancy images', () => {
+  it('adds image tokens to the projected occupancy and separates their heuristic reference cost', async () => {
+    const { ctx, session } = await harness(() => fixedPricing)
+    appendSuccessfulCall(session, header('vision'), { inputTokens: 5000, outputTokens: 50 })
+    const before = pressure(ctx, session)
+    const message = imageMessage('fresh')
+    session.append('user/message', message, { surfaceOp: 'append' })
+    const after = pressure(ctx, session)
+    const imageFreeTokens = estimateMessage(withoutImages(message))
+    expect(after.projectedTokens).toBe(before.projectedTokens! + routedMessageTokens(message))
+    expect(after.imageTokens).toBe(routedMessageTokens(message) - imageFreeTokens)
+    expect(after.imageHeuristicTokens).toBe(estimateMessage(message) - imageFreeTokens)
+  })
+
+  it('subtracts the route image cost when compaction shadows an image', async () => {
+    const { ctx, session } = await harness(() => fixedPricing)
+    const message = imageMessage('photo')
+    const imageSeq = session.append('user/message', message, { surfaceOp: 'append' }).seq
+    appendSuccessfulCall(session, header('vision'), { inputTokens: 5000, outputTokens: 50 })
+    const before = pressure(ctx, session)
+    const summary = createUserMessage({
+      content: [{ type: 'text', text: 'summary' }],
+      source: { kind: 'user' },
+    })
+    session.append('compaction/summary', {
+      compactionId: CompactionId('image-compaction'),
+      summary: [{ type: 'text', text: 'summary' }],
+      shadowedRange: { start: imageSeq, end: imageSeq },
+      shadowedSeqs: [imageSeq],
+      shadowedTokenCount: estimateMessage(message),
+      provider: 'mock',
+      model: 'vision',
+    })
+    session.append('user/message', summary, {
+      surfaceOp: { op: 'replace', startSeq: imageSeq, endSeq: imageSeq },
+      sourceEventSeqs: [imageSeq],
+    })
+    const after = pressure(ctx, session)
+    expect(after.projectedTokens).toBe(before.projectedTokens! - routedMessageTokens(message) + estimateMessage(summary))
+    expect(after.imageTokens).toBeUndefined()
+    expect(after.imageHeuristicTokens).toBeUndefined()
+  })
+
+  it('restores image-aware occupancy from a JSON checkpoint', async () => {
+    const { ctx, session } = await harness(() => fixedPricing)
+    appendSuccessfulCall(session, header('vision'), { inputTokens: 5000, outputTokens: 50 })
+    session.append('user/message', imageMessage('photo'), { surfaceOp: 'append' })
+    const expected = pressure(ctx, session)
+    const checkpoint = JSON.parse(JSON.stringify(ctx.sessionProjections.checkpoint(session)))
+    expect(ctx.sessionProjections.viewCheckpoint(checkpoint).contextPressure).toEqual(expected)
+    const restored = Session.create(SessionId('image-checkpoint'), session.snapshotEvents(), undefined, undefined, [imageOffloadProjection])
+    expect(pressure(ctx, restored)).toEqual(expected)
+  })
+
+  it('reprices retained images when the active route changes', async () => {
+    const placeholder = '[image omitted for the text-only route]'
+    const substitution: LlmImageRequestPricing = {
+      priceImages: images => images.map(() => ({ visualTokens: 0, text: placeholder })),
+    }
+    const { ctx, session } = await harness(model => model === 'vision' ? fixedPricing : substitution)
+    const message = imageMessage('photo')
+    session.append('user/message', message, { surfaceOp: 'append' })
+    appendSuccessfulCall(session, header('vision'), { inputTokens: 5000, outputTokens: 50 })
+    const before = pressure(ctx, session)
+    session.append('request/header', { header: header('text-only'), reason: 'change' })
+    const after = pressure(ctx, session)
+    const imageFreeTokens = estimateMessage(withoutImages(message))
+    const textOnlyTokens = imageFreeTokens + estimateContent([{ type: 'text', text: placeholder }])
+    expect(after.projectedTokens).toBe(before.projectedTokens! - routedMessageTokens(message) + textOnlyTokens)
+    expect(after.imageTokens).toBe(textOnlyTokens - imageFreeTokens)
+    expect(after.imageHeuristicTokens).toBe(estimateMessage(message) - imageFreeTokens)
+  })
+
+  it('updates occupancy and the image row when an image is offloaded', async () => {
+    const placeholder = '[offloaded]'
+    const markedPricing: LlmImageRequestPricing = {
+      priceImages: images => images.map(block => block.offloaded === true
+        ? { visualTokens: 0, text: placeholder }
+        : { visualTokens: VISUAL_TOKENS, text: HANDLE_TEXT }),
+    }
+    const { ctx, session } = await harness(() => markedPricing)
+    const message = imageMessage('photo')
+    const imageSeq = session.append('user/message', message, { surfaceOp: 'append' }).seq
+    appendSuccessfulCall(session, header('vision'), { inputTokens: 5000, outputTokens: 50 })
+    const before = pressure(ctx, session)
+    session.append('image/offload', { targets: [{ seq: imageSeq, imageIndexes: [0] }] })
+    const after = pressure(ctx, session)
+    const saving = VISUAL_TOKENS + estimateContent([{ type: 'text', text: HANDLE_TEXT }])
+      - estimateContent([{ type: 'text', text: placeholder }])
+    expect(before.projectedTokens! - after.projectedTokens!).toBe(saving)
+    expect(after.imageTokens).toBe(estimateContent([{ type: 'text', text: placeholder }]))
+    expect(after.imageHeuristicTokens).toBe(estimateMessage(message) - estimateMessage(withoutImages(message)))
   })
 })

@@ -163,4 +163,26 @@ describe('ContextMeter', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(view.queryByRole('dialog')).toBeNull()
   })
+
+  it('adds an image row with route-priced tokens and excludes image references from messages', () => {
+    const view = meter({
+      contextPressure: {
+        pressureTokens: 32_000,
+        projectedTokens: 40_000,
+        contextWindow: 128_000,
+        imageTokens: 5_000,
+        imageHeuristicTokens: 1_000,
+      },
+      contextBreakdown: BREAKDOWN,
+    }, tEn)
+    fireEvent.click(view.getByRole('button', { name: '31% of context used' }))
+    const panel = view.queryByRole('dialog')!
+    const rows = panel.querySelectorAll('dl > div')
+    expect(rows).toHaveLength(4)
+    expect(rows[2]?.textContent).toContain('Messages')
+    expect(rows[2]?.textContent).toContain('476K')
+    expect(rows[3]?.textContent).toContain('Images')
+    expect(rows[3]?.textContent).toContain('~5K')
+    expect(panel.getElementsByClassName(segmentClass)).toHaveLength(4)
+  })
 })

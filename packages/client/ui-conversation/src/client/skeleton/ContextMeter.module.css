@@ -137,6 +137,10 @@
   --meter-tint: var(--dsw-static-blue-450);
 }
 
+.colorImages {
+  --meter-tint: var(--dsw-static-green-500);
+}
+
 .rows {
   margin: 6px 0 0;
 }
