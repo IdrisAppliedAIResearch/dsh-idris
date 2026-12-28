@@ -12,8 +12,8 @@ const plugin = pathToFileURL(path.join(homedir(), 'AppData/Roaming/npm/node_modu
 const lock = path.join(process.env.LOCALAPPDATA, 'owner-lock'), command = "Remove-Item -LiteralPath 'C:\\Users\\you\\old.txt'";
 const write = (name, text) => { fs.mkdirSync(path.dirname(name), { recursive: true }); fs.writeFileSync(name, text); };
 const turn = on => write(path.join(lock, 'live', 'live.json'), on);
-/** Answers as the lock does, and keeps what the guard told it. */
-const standIn = answer => write(path.join(lock, 'app', 'lib', 'guard.mjs'), `export class OwnerGuard { async question(request, text, ask) { globalThis.told = text; const said = await ask(request); return ${JSON.stringify(answer)} ?? said; } }`);
+/** Answers as the lock does, and keeps what the guard told it: the whole call, from which the lock makes what the person sees. */
+const standIn = answer => write(path.join(lock, 'app', 'lib', 'guard.mjs'), `export class OwnerGuard { async question(request, call, ask) { globalThis.told = call; const said = await ask(request); return ${JSON.stringify(answer)} ?? said; } }`);
 let runs = 0;
 
 /** DSH as far as the plugin sees it. The person says yes to everything, and nothing is really removed. */
@@ -58,13 +58,13 @@ test('switched on, but its program is missing, or the switch cannot be read: nob
 test('switched on: only what the lock confirms goes, and it hears the exact command', async () => {
   turn('{"on": true}'); standIn('unproven');
   const dsh = await session();
-  assert.equal((await dsh.wish()).kind, 'deny'); assert.equal(globalThis.told, command); assert.deepEqual(dsh.asked, ['pwsh']);
+  assert.equal((await dsh.wish()).kind, 'deny'); assert.deepEqual(globalThis.told, { command }); assert.deepEqual(dsh.asked, ['pwsh']);
   await assert.rejects(dsh.tool.execute({ command, reason: 'A test file.' }, { agent: dsh.agent, arguments: { command, reason: 'A test file.' }, signal: new AbortController().signal }), /nobody confirmed that/);
 });
 
 test('questions of DSH itself, such as writing outside the project folder, go through it too', async () => {
   turn('{"on": true}'); standIn('unproven');
   const dsh = await session();
-  assert.equal(await dsh.own.request({ toolName: 'pwsh', agent: dsh.agent, callId: 'own' }), 'rejected'); assert.equal(globalThis.told, 'Copy-Item a D:\\b');
+  assert.equal(await dsh.own.request({ toolName: 'pwsh', agent: dsh.agent, callId: 'own' }), 'rejected'); assert.deepEqual(globalThis.told, { command: 'Copy-Item a D:\\b' });
   assert.ok(dsh.end(), 'and when the plugin ends, everything is as it was');
 });

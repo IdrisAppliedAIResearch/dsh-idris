@@ -53,9 +53,7 @@ let ownerLock = null;
 const ownersLock = async () => ownerLock ??= await import(pathToFileURL(pathJoin(OWNER_LOCK, "app", "lib", "guard.mjs")).href).then(({ OwnerGuard }) => new OwnerGuard(), () => null);
 /** The lock's program is missing or broken. If the lock is on, or its switch cannot be read, that means no. */
 function ownerLockIsOn() { try { return !/"on"\s*:\s*false/.test(readFileSync(pathJoin(OWNER_LOCK, "live", "live.json"), "utf8")); } catch (error) { return error.code !== "ENOENT"; } }
-async function withOwner(request, text, ask) { const lock = await ownersLock(); return lock !== null ? await lock.question(request, text, ask) : ownerLockIsOn() ? "unproven" : await ask(request); }
-/** What exactly would run, as every page shows it. */
-const callText = (args) => typeof args?.command === "string" ? args.command : JSON.stringify(args ?? {}, null, 2);
+async function withOwner(request, call, ask) { const lock = await ownersLock(); return lock !== null ? await lock.question(request, call, ask) : ownerLockIsOn() ? "unproven" : await ask(request); }
 
 // ── single-target validation (ported verbatim from the OpenCode plugin) ──────
 
@@ -132,7 +130,19 @@ function countTargets(stmt) {
 	return { count, wildcard: false };
 }
 
+// Characters without a picture of their own, or ones that turn the reading direction around, would show the user another target
+// than the one that goes. A whole emoji may contain some.
+const HIDDEN = /[[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]--[ \t\r\n]]/gv;
+function hiddenCharacters(text) {
+	const found = [...new Set(String(text ?? "").replace(/\p{RGI_Emoji}/gv, "").match(HIDDEN) ?? [])].map((c) => c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0"));
+	if (found.length === 0) return null;
+	return "Removal rejected: the command or the reason contains hidden characters (U+" + found.join(", U+") + "), so the user would not see what they are asked about. If one belongs to the name of the target, spell it out, for example: "
+		+ "$c=[char]::ConvertFromUtf32(0x" + found[0] + "); Remove-Item -LiteralPath \"C:\\folder\\one$" + "{c}two.txt\"";
+}
+
 function removalViolation(command) {
+	const hidden = hiddenCharacters(command);
+	if (hidden !== null) return hidden;
 	const stmts = statements(command).map((s) => s.trim()).filter((s) => s !== "");
 	const verbStmts = stmts.filter((s) => DELETE_VERB.test(s));
 	if (verbStmts.length === 0) return null;
@@ -312,6 +322,22 @@ function extractTarget(command) {
 	}
 	return null;
 }
+/** A path that belongs to no folder, because it is written in full. */
+const inFull = (path) => /^(?:[a-z]:[\\/]|\\\\)/i.test(path ?? "");
+/** Where a call runs: in the folder it names, or in the one its session works in now, which the agent can change. */
+function folderOf(agent, args) {
+	const events = agent?.session?.snapshotEvents?.() ?? [], said = args?.workdir;
+	let own = agent?.session?.header?.cwd;
+	for (let i = events.length - 1; i >= 0; i -= 1) if (events[i].type === "working-directory/change") { own = events[i].data.cwd; break; }
+	if (typeof said !== "string" || said === "") return own;
+	return inFull(said) ? said : own === undefined ? undefined : pathResolve(own, said);
+}
+/** A call as its question shows it: with its folder if it names one, or if it removes something that is not written in full. */
+function withFolder(agent, args, removal) {
+	const folder = folderOf(agent, args);
+	const needed = Boolean(args?.workdir) || (removal && typeof args?.command === "string" && !inFull(extractTarget(args.command)));
+	return needed && folder !== undefined ? { ...args, workdir: folder } : args;
+}
 /** The removal target of a gate exec: shell tools via extractTarget on their
  *  command text; non-shell removal tools via their path-ish arguments, or -
  *  when the args carry shell text (approved_removal's { command, reason }) -
@@ -337,7 +363,7 @@ function deletionTarget(exec) {
 	if (/^[a-zA-Z]:[\\/]/.test(raw) || raw.startsWith("\\")) return raw;
 	// Another folder first, and a relative target is no longer below the session's cwd.
 	if (/(?:^|[\s;&|({])(?:cd|chdir|sl|pushd|popd|(?:set|push|pop)-location)(?=[\s;]|$)/i.test(String(exec.arguments?.command ?? ""))) return undefined;
-	const cwd = exec.agent?.session?.header?.cwd;
+	const cwd = folderOf(exec.agent, exec.arguments);
 	return cwd ? pathResolve(cwd, raw) : undefined; // no cwd => cannot prove safe => REVIEW
 }
 
@@ -634,7 +660,7 @@ const POLICY_TEXT = {
  * approval card and the ACP machine channel.
  */
 async function approvalDecision(ctx, exec, req) {
-	return await withOwner(req, callText(exec.arguments), (request) => dispatchApproval(ctx, exec, request));
+	return await withOwner(req, withFolder(exec.agent, exec.arguments, true), (request) => dispatchApproval(ctx, exec, request));
 }
 
 async function dispatchApproval(ctx, exec, req) {
@@ -654,9 +680,9 @@ async function dispatchApproval(ctx, exec, req) {
 	});
 }
 
-function runPowerShellOnce(command, signal) {
+function runPowerShellOnce(command, signal, cwd) {
 	return new Promise((resolve, reject) => {
-		const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { windowsHide: true, signal });
+		const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { windowsHide: true, signal, ...cwd === undefined ? {} : { cwd } });
 		let output = "";
 		const append = (data) => { output = (output + data.toString()).slice(-24000); };
 		child.stdout.on("data", append);
@@ -702,7 +728,8 @@ const BUILTIN_PROTECTED_PREFIXES = [
 	pathJoin(homedir(), "Desktop"),
 	pathJoin(homedir(), ".dsh"),
 	pathJoin(homedir(), ".config", "opencode"),
-	pathJoin(homedir(), ".local", "share", "opencode")
+	pathJoin(homedir(), ".local", "share", "opencode"),
+	OWNER_LOCK
 ];
 const BUILTIN_PROTECTED_EXTENSIONS = [
 	".db", ".sqlite", ".sqlite3", ".sql",        // databases
@@ -725,8 +752,8 @@ function apply(ctx, config = {}) {
 	// owner-lock: DSH's own questions, such as writing outside the project folder, pass through here as well.
 	ctx.inject(["approval"], (scope) => {
 		const service = scope.approval, ask = service.request;
-		const textOf = (req) => { const events = req.agent?.session?.snapshotEvents?.() ?? []; for (let i = events.length - 1; i >= 0; i -= 1) if (events[i].type === "tool/call" && events[i].data.callId === req.callId) { try { return callText(JSON.parse(events[i].data.arguments)); } catch { return String(events[i].data.arguments); } } return req.reason ?? req.toolName; };
-		service.request = async function (req) { const outcome = await withOwner(req, textOf(req), (request) => ask.call(service, request)); return outcome === "unproven" ? "rejected" : outcome; };
+		const callOf = (req) => { const events = req.agent?.session?.snapshotEvents?.() ?? []; for (let i = events.length - 1; i >= 0; i -= 1) if (events[i].type === "tool/call" && events[i].data.callId === req.callId) { try { return withFolder(req.agent, JSON.parse(events[i].data.arguments), false); } catch { return String(events[i].data.arguments); } } return req.reason ?? req.toolName; };
+		service.request = async function (req) { const outcome = await withOwner(req, callOf(req), (request) => ask.call(service, request)); return outcome === "unproven" ? "rejected" : outcome; };
 		scope.effect(() => () => { service.request = ask; });
 	});
 
@@ -813,7 +840,7 @@ function apply(ctx, config = {}) {
 			render: (_args, value) => [{ type: "text", text: String(value) }]
 		},
 		async execute(args, exec) {
-			const violation = removalViolation(args.command);
+			const violation = removalViolation(args.command) ?? hiddenCharacters(args.reason);
 			if (violation !== null) throw new Error(violation);
 			if (policy === "never") {
 				throw new Error("The removal-approval policy is 'never': this removal is rejected without prompting. The target was not touched. Do not retry through another command or tool; report the step as blocked and continue the remaining authorized work.");
@@ -824,7 +851,7 @@ function apply(ctx, config = {}) {
 				// fresh scratch, never protected); an unnameable target - or
 				// any REVIEW case - goes through the same escalate-or-leave
 				// flow as the pre-execute gate (shared judgeGate core).
-				return await judgeGate(ctx, exec, config, () => runPowerShellOnce(args.command, exec.signal));
+				return await judgeGate(ctx, exec, config, () => runPowerShellOnce(args.command, exec.signal, folderOf(exec.agent, exec.arguments)));
 			}
 			const req = {
 				agent: exec.agent,
@@ -836,7 +863,7 @@ function apply(ctx, config = {}) {
 			const outcome = await approvalDecision(ctx, exec, req);
 			switch (outcome) {
 				case "allowed-once":
-					return await runPowerShellOnce(args.command, exec.signal);
+					return await runPowerShellOnce(args.command, exec.signal, folderOf(exec.agent, exec.arguments));
 				case "unproven":
 					throw new Error(denialText("approved_removal", "It was allowed, but nobody confirmed that with Face ID or the password, so it does not count. The target was not touched."));
 				case "rejected":
