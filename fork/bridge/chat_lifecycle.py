@@ -12,15 +12,18 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from pathlib import Path
 
 CONTROL = "http://127.0.0.1:4098"
 BRIDGE = "http://127.0.0.1:4100"
+TOKEN = Path(__file__).with_name("ui.token")      # what the chat asks for, unless its login is off
 DESKTOP_MODEL = "muse"
 
 
 def request(url, body=None, headers=None, timeout=15):
     data = None if body is None else json.dumps(body).encode()
-    call = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", **(headers or {})})
+    signed_in = {"X-UI-Token": TOKEN.read_text().strip()} if url.startswith(BRIDGE) and TOKEN.exists() else {}
+    call = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json", **signed_in, **(headers or {})})
     try:
         with urllib.request.urlopen(call, timeout=timeout) as response:
             return json.load(response)

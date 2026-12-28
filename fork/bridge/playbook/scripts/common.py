@@ -132,7 +132,8 @@ def http(base, method, path, body=None, headers=None, timeout=60):
 
 
 def chat(method, path, body=None):
-    return http(DESKTOP['chat'], method, path, body)
+    token = Path(__file__).resolve().parents[2] / 'ui.token'      # what the chat asks for, unless its login is off
+    return http(DESKTOP['chat'], method, path, body, {'X-UI-Token': token.read_text().strip()} if token.exists() else {})
 
 
 def presence():
