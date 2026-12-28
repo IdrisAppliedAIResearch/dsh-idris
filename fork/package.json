@@ -1,0 +1,21 @@
+{
+  "name": "dsh-plugins",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Our plugins for DSH, and one chat for two agents on two computers. Not part of the pnpm workspace around it.",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test": "node tests/run.mjs"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-experimental-speech-to-text": "0.2.1-rc.4",
+    "@deepseek-ai/dsh-scope": "0.2.1-rc.4",
+    "@deepseek-ai/dsh-timeout": "0.2.1-rc.4",
+    "@deepseek-ai/dsh-tools": "0.2.1-rc.4",
+    "@deepseek-ai/schemastery": "3.18.5",
+    "js-yaml": "4.3.2",
+    "zod": "4.6.7"
+  }
+}

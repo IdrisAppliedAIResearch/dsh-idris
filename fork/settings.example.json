@@ -1,0 +1,32 @@
+{
+  "installed": "C:\\Users\\you\\AppData\\Roaming\\npm\\node_modules\\@deepseek-ai\\dsh",
+  "live": {
+    "plugins": "C:\\Users\\you\\AppData\\Roaming\\npm\\node_modules\\@deepseek-ai\\dsh\\node_modules\\@idris",
+    "web_plugins": "C:\\Users\\you\\.dsh\\profiles\\web\\node_modules\\@idris",
+    "headless_plugins": "C:\\Users\\you\\.dsh\\profiles\\headless\\node_modules\\@idris",
+    "skills": "C:\\Users\\you\\.dsh\\skills",
+    "bridge": "C:\\Users\\you\\agent-channel"
+  },
+  "fill": {
+    "HOME": "C:\\Users\\you",
+    "HOME_SLASH": "C:/Users/you",
+    "TIME_ZONE": "UTC",
+    "HARNESS": "dsh-idris",
+    "CHAT_APP": "agent-group-chat/dist",
+    "BRIDGE_PACKAGE": "agent-channel/bridge-package",
+    "DESKTOP": "desktop",
+    "DESKTOP_HOST": "desktop.your-tailnet.ts.net",
+    "LAPTOP_HOME": "C:\\Users\\you",
+    "LAPTOP_HOME_SLASH": "C:/Users/you",
+    "LAPTOP_USER": "you",
+    "LAPTOP_ADDRESS": "192.0.2.3",
+    "LAPTOP_LAN": "192.0.2.2",
+    "LAPTOP_MAC": "00-00-5E-00-53-01",
+    "LAPTOP_BROADCAST": "192.0.2.255",
+    "LAPTOP_DATA": "laptop-agent",
+    "SSH_KEY": "id_ed25519",
+    "TOKEN_FILE": "agent-token.txt",
+    "WORK_WITHOUT_ASKING": "false"
+  },
+  "rename": {}
+}

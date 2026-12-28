@@ -1,0 +1,13 @@
+{
+  "settings": "settings.json",
+  "fill": "fill",
+  "rename": "rename",
+  "places": [
+    { "from": "fork/plugins", "to": "live.plugins" },
+    { "from": "fork/profile-plugins", "to": "live.web_plugins" },
+    { "from": "fork/profile-plugins", "to": "live.headless_plugins" },
+    { "from": "fork/skills", "to": "live.skills" },
+    { "from": "fork/bridge", "to": "live.bridge" }
+  ],
+  "then": "Restart DSH to use changed plugins. For the shared chat, run deploy_bridge.py in the bridge's folder."
+}
