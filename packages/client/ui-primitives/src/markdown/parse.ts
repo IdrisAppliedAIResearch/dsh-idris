@@ -39,7 +39,13 @@ export function parseGfm(text: string): Root {
  */
 export function parseGfmWithMath(text: string): Root {
   return recoverLocalImages(fromMarkdown(text, {
-    extensions: [gfm(), cjkFriendlyStrong(), mathCompatibility(), math()],
+    // singleDollarTextMath:false keeps prose dollar signs ('$12.50 ... $18.75')
+    // literal instead of letting the micromark default parse the span between
+    // two prices as inline TeX (KaTeX swallowed the words between prices and
+    // nowrap-rendered them, stretching the chat sideways). Real
+    // math keeps working: '$$' flow via mathCompatibility() and this
+    // extension's dollar-flow, '\( \)' inline via mathCompatibility().
+    extensions: [gfm(), cjkFriendlyStrong(), mathCompatibility(), math({ singleDollarTextMath: false })],
     mdastExtensions: [gfmFromMarkdown(), mathFromMarkdown()],
   }), text)
 }
