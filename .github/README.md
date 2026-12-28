@@ -14,7 +14,7 @@ An **unofficial fork** of [DeepSeek Harness](https://github.com/deepseek-ai/deep
 
 ## Before you use it
 
-**The shared chat gives away control.** Everyone who can write in it can act on the laptop: as published, the agent there has administrator rights and asks nobody. DSH's address for the phone signs in on behalf of whoever reaches it. So keep both in a private network, and leave the chat's login on unless only your own devices are there. How to change this is under [Security](https://github.com/IdrisAppliedAIResearch/dsh-idris/blob/idris/fork/README.md#security).
+**The shared chat gives away control.** Everyone who can write in it can act on the laptop: as published, the agent there has administrator rights and asks only before it deletes something. DSH's address for the phone signs in on behalf of whoever reaches it. So keep both in a private network, and leave the chat's login on unless only your own devices are there. How to change this is under [Security](https://github.com/IdrisAppliedAIResearch/dsh-idris/blob/idris/fork/README.md#security).
 
 ## What we changed in the harness
 

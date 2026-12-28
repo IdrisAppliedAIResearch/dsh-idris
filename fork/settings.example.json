@@ -18,6 +18,7 @@
     "DESKTOP_HOST": "desktop.your-tailnet.ts.net",
     "LAPTOP_HOME": "C:\\Users\\you",
     "LAPTOP_HOME_SLASH": "C:/Users/you",
+    "LAPTOP_HOST": "laptop.your-tailnet.ts.net",
     "LAPTOP_USER": "you",
     "LAPTOP_ADDRESS": "192.0.2.3",
     "LAPTOP_LAN": "192.0.2.2",
