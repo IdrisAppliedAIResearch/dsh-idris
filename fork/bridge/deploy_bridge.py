@@ -134,7 +134,7 @@ def deploy_app():
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("target", choices=["laptop", "desktop", "both", "app"])
-    parser.add_argument("--tasks", action="store_true", help="also (re)create the laptop's scheduled tasks")
+    parser.add_argument("--tasks", action="store_true", help="also validate the laptop's Strata runtime profiles")
     parser.add_argument("--rollback", action="store_true", help="install the bundle from before the last change")
     args = parser.parse_args()
     if args.target == "app":

@@ -89,9 +89,9 @@ The desktop opens one SSH connection to the laptop and reopens it when it drops.
 
 ## Laptop models
 
-Both can see pictures. Muse Glimmer's picture tower stays in system memory, because the GPU is full, and needs up to half a minute per picture. Qwen4's fits on the GPU and needs about two seconds. A smaller copy of the picture is faster: Muse Glimmer needs 13 seconds at 640 pixels and 6 at 448. Muse Glimmer runs on the official llama.cpp build in `strata\llama-b13735`, whose picture support is newer than the engine in `strata\extended-strata-moe` that Qwen4 needs. Loading takes 25 seconds from the disk, and 7 when Windows still has the file in memory. `laptop\install-laptop-tasks.ps1` sets all of this up and leaves thinking level, temperature and sampling as they are.
+Both models have vision enabled. Muse Glimmer is served by the `laptop-muse-strata` Strata runtime profile on port 8081, and Qwen4 by `laptop-qwen4-strata` on port 8080. `bin\switch-local-model.ps1` starts and stops these profiles and verifies the served model IDs.
 
-Muse Glimmer runs with a context of 218,112 tokens, the most that stays entirely in the laptop's 12 GB of GPU memory. One step more spills into system memory, and at 245,760 it reads about four times slower. The number is set in `laptop\install-laptop-tasks.ps1`, `llm-control\laptop\phone-dsh.patch.yml`, `llm-control\laptop\phone-opencode.json` and `LAPTOP_CONTEXT` in `llm-control\phone-metrics.py`; keep them equal. After changing them: `deploy_bridge.py laptop --tasks` and `llm-control\laptop\deploy-laptop.ps1`, then restart the laptop's DSH and model.
+Muse Glimmer uses a 218,112-token context. The context is set in the Muse Strata profile, `llm-control\laptop\phone-dsh.patch.yml`, `llm-control\laptop\phone-opencode.json`, and `LAPTOP_CONTEXT` in `llm-control\phone-metrics.py`; keep them equal. After changing them: `deploy_bridge.py laptop` and `llm-control\laptop\deploy-laptop.ps1`, then restart the laptop's DSH and model. `deploy_bridge.py laptop --tasks` validates the two Strata profiles; it does not create scheduled model tasks.
 
 ## Changing it
 
