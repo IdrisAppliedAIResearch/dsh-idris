@@ -6,9 +6,9 @@ import { pipeline } from 'node:stream/promises';
 import type { Config } from './config.ts';
 import { RequestError } from './errors.ts';
 import { listFiles, MAX_HANDOVER_BYTES, readFileStream } from './files.ts';
-import type { BridgeManager, HumanInput } from './manager.ts';
+import type { BridgeManager, GuestInput, HumanInput } from './manager.ts';
 import { isTurnDelivery, isWireMessage, PROTOCOL, type SyncRequest } from './remote.ts';
-import type { BridgeMessage, Device, TurnRecord } from './router.ts';
+import { isGuest, type BridgeMessage, type Device, type TurnRecord } from './router.ts';
 import { isRecord } from './store.ts';
 
 const MAX_BODY = 20 * 1024 * 1024;
@@ -34,6 +34,7 @@ function publicTurn(turn: TurnRecord): JsonObject {
     finished_at: turn.finishedAt ?? null,
     progress: turn.progress === undefined ? null : {
       steps: turn.progress.steps, tool: turn.progress.tool ?? null, last_activity_at: turn.progress.lastActivityAt,
+      ...(turn.progress.retrying === undefined ? {} : { retrying: turn.progress.retrying }),
     },
   };
 }
@@ -54,10 +55,12 @@ function publicMessage(message: BridgeMessage): JsonObject {
       audience: message.audience,
       ...(message.channel === undefined ? {} : { channel: message.channel }),
       ...(message.replyTo === undefined ? {} : { reply_to: message.replyTo }),
+      ...(message.needsYou === true ? { needs_you: true } : {}),
     },
     files: message.files?.names ?? [],
     attachments: (message.files?.items ?? []).map((item, index) => ({ ...item, url: `/api/files/${message.id}/${index}` })),
     choices: message.choices ?? [],
+    ...(message.via === undefined ? {} : { via: message.via }),
     conversation_id: message.conversationId,
     deliver_to: message.audience === 'both' ? ['desktop', 'laptop'] : [message.audience],
   };
@@ -120,6 +123,23 @@ function humanInput(body: JsonObject): HumanInput {
     ...(typeof body.mime === 'string' ? { mime: body.mime } : {}),
     ...(media ? { dataBase64: body.data_base64 as string } : {}),
     ...(typeof body.reply_to === 'string' ? { replyTo: body.reply_to } : {}),
+  };
+}
+
+function guestInput(body: JsonObject): GuestInput {
+  const list = (key: string): readonly string[] | undefined => {
+    const value = body[key];
+    if (value === undefined) return undefined;
+    if (!Array.isArray(value) || !value.every(item => typeof item === 'string')) throw new RequestError(400, `${key} must be a list of texts`);
+    return value as string[];
+  };
+  const [files, choices, read] = [list('files'), list('choices'), list('read')];
+  if (files?.some(path => !isAbsolute(path)) === true) throw new RequestError(400, 'files must be absolute paths');
+  return {
+    ...(typeof body.text === 'string' ? { text: body.text } : {}),
+    ...(typeof body.reply_to === 'string' ? { replyTo: body.reply_to } : {}),
+    ...(typeof body.working === 'boolean' ? { working: body.working } : {}),
+    ...(files === undefined ? {} : { files }), ...(choices === undefined ? {} : { choices }), ...(read === undefined ? {} : { read }),
   };
 }
 
@@ -199,6 +219,7 @@ export class BridgeHttpServer {
       })],
       ['GET', /^\/api\/state$/, async (_match, request, url) => {
         const since = Number(url.searchParams.get('since') ?? 0);
+        if (isGuest(url.searchParams.get('as')) && this.isHere(request)) manager.guestSeen();
         const wait = Math.min(MAX_POLL_MS, Math.max(0, Number(url.searchParams.get('wait') ?? 0) * 1_000 || 0));
         if (wait > 0 && since === manager.version) {
           const gone = new AbortController();
@@ -228,7 +249,7 @@ export class BridgeHttpServer {
         const body = await this.body(request);
         if (body.cwd !== undefined && (typeof body.cwd !== 'string' || !isAbsolute(body.cwd))) throw new RequestError(400, 'cwd must be absolute');
         const created = await manager.createConversation({
-          title: typeof body.title === 'string' ? body.title : '', quiet: body.quiet === true, ...(typeof body.cwd === 'string' ? { cwd: body.cwd } : {}),
+          title: typeof body.title === 'string' ? body.title : '', quiet: body.quiet === true, ...(typeof body.cwd === 'string' ? { cwd: body.cwd } : {}), ...(isGuest(body.with) ? { with: body.with } : {}),
         });
         return { conversation: manager.listConversations().find(item => item.id === created.id) };
       }],
@@ -242,8 +263,15 @@ export class BridgeHttpServer {
       })],
       ['POST', new RegExp(`^/api/conversations/${conversation}/messages$`), async (match, request) => {
         const body = await this.body(request, MAX_DOCUMENT_BODY);
-        const [input, document] = [humanInput(body), documentOf(body)];
+        // Tailscale names the device, so a guest can tell the person's phone from a program on this computer.
+        const via = header(request, 'x-forwarded-for');
+        const [input, document] = [{ ...humanInput(body), ...(via === '' ? {} : { via }) }, documentOf(body)];
         return { message: publicMessage(document === undefined ? manager.sendHuman(id(match), input) : await manager.sendDocument(id(match), input, document.name, document.data)) };
+      }],
+      ['POST', new RegExp(`^/api/conversations/${conversation}/guest$`), async (match, request) => {
+        if (!this.isHere(request)) throw new RequestError(403, 'only a program on this computer can be a guest');
+        const message = await manager.guestActs(id(match), guestInput(await this.body(request)));
+        return message === undefined ? {} : { message: publicMessage(message) };
       }],
       ['POST', new RegExp(`^/api/conversations/${conversation}/interrupt$`), async (match, request) => {
         const { device } = await this.body(request);
@@ -401,6 +429,11 @@ export class BridgeHttpServer {
     const site = header(request, 'sec-fetch-site');
     const navigation = header(request, 'sec-fetch-mode') === 'navigate' && request.method === 'GET';
     if (site !== '' && site !== 'same-origin' && site !== 'none' && !navigation) throw new RequestError(403, 'cross-site request refused');
+  }
+
+  /** Not passed on for another device by Tailscale or the lock in front of the pages. */
+  private isHere(request: IncomingMessage): boolean {
+    return request.headers['x-forwarded-for'] === undefined;
   }
 
   private absolute(url: URL): string {

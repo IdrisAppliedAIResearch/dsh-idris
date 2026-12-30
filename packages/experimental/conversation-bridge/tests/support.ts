@@ -144,12 +144,16 @@ export interface Bridge {
   tool(name: string, args?: object, sessionId?: string): Promise<string>;
 }
 
-export async function startBridge(config: Config, ctx: Context): Promise<Bridge> {
-  const manager = new BridgeManager(ctx, config);
+const equipped = new WeakSet<Context>();
+
+export async function startBridge(config: Config, ctx: Context, restarting?: ConstructorParameters<typeof BridgeManager>[2]): Promise<Bridge> {
+  const manager = new BridgeManager(ctx, config, restarting);
   await manager.init();
   const http = new BridgeHttpServer(manager, config);
   await http.start();
-  registerTools(ctx, manager);
+  // A second bridge in the same harness stands for the next one: its agents have their tools already.
+  if (!equipped.has(ctx)) registerTools(ctx, manager);
+  equipped.add(ctx);
   let stopped = false;
   const stop = async (): Promise<void> => {
     if (stopped) return;

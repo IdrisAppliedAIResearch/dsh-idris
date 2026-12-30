@@ -20,8 +20,10 @@ What we run next to DSH: plugins for local models on a Windows PC, skills, and e
 | `bridge` | `~/agent-channel` | The shared chat: [how it works](bridge/HARNESS-BRIDGE.md), its settings, the laptop's side, deployment |
 | `examples` | | Profiles that use the plugins |
 
-Two parts of `bridge` are worth a look of their own:
+Some parts of `bridge` are worth a look of their own:
 
+- **[Talk with Claude Code from your phone](bridge/claude_chat.py):** the chat app also has a chat between you and one Claude Code session on the desktop, which works without the laptop and without a model of your own. Tell a session to read `claude_chat.py` and to stay in touch there. It waits in the background, and each message of yours wakes it. The two agents see nothing of that chat.
+- **Agents restart what they run on:** with the tool `restart_service`, an agent has DSH, OpenCode, its model or the whole PC restarted and goes on in the same session, instead of waiting for somebody to write "continue". It needs the folder `app/restart` of [desktop-controls](https://github.com/IdrisAppliedAIResearch/desktop-controls). Without that, leave `restarts` out of [desktop-bridge.yml](bridge/desktop-bridge.yml).
 - **[Bring another device on board](bridge/playbook/README.md):** the steps, the measurements, the tests and the pitfalls, with the scripts that were used.
 - **[Test the two agents together](bridge/scenarios):** a bench that holds more than 100 made-up conversations with them, the way a person would, and records what both did. In some of them a local model plays the person. It allows removals by itself, but only in its own test folders. `python bench.py` explains itself. It needs both computers.
 
@@ -55,6 +57,7 @@ Nothing of one PC belongs in a file: use `homedir()` in code, and `__NAME__` wit
 - **`WORK_WITHOUT_ASKING`** in `settings.json` is `false`. With `true`, the removal plugin also tells the model that it needs no permission for anything but removals.
 - **Everyone who can write in the shared chat can act on the laptop as its administrator.** As published, the agent there may do everything, because it is meant to maintain the laptop. It asks only before it deletes something, and whoever can write in the chat can answer that, too. If you do not want that, leave out `DSH_PERMISSION_MODE` in [step 8](bridge/playbook/README.md#step-8-the-chat) of the set-up. Keep the chat in your private network, never on the internet.
 - **Leave the chat's login on,** unless only your own devices are in that network. It asks for the text in `~/agent-channel/ui.token`; put a long random one there. Only a file `no-auth` next to it that contains `1` turns the login off.
+- **In the chat with Claude, every program on the desktop can write,** in your name or in Claude's. `claude_chat.py` tells the session when something did not come from your phone; what it may do without asking is up to that session's own permissions.
 - **DSH's address for the phone signs in by itself.** Whoever reaches it, through [desktop-controls](https://github.com/IdrisAppliedAIResearch/desktop-controls), works as you on that computer. Private network only.
 - **Leave DSH's *Developer tools* off** (under *Plugins*, *Experimental plugins*). They open a port on the computer, and whatever connects to it can run code inside DSH, without signing in. An agent could leave its sandbox that way, and get past every guard.
 - The browser refuses private addresses, login pages and password fields. Text from a page is marked as data, but a model can still be misled by it.

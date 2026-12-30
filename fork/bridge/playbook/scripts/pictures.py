@@ -21,7 +21,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from common import BENCH, HERE, LAPTOP, MODEL, laptop, model_unloaded, reserved, run_file, say, workplace
+from common import BENCH, HERE, LAPTOP, MODEL, laptop, model_unloaded, reserved, run_file, say, source, workplace
 
 
 def explain(lines):
@@ -51,7 +51,7 @@ def main():
         with reserved('picture test'), workplace(HERE / 'laptop/server.ps1', HERE / 'laptop/measure.py', *pictures) as folder:
             if args.add or args.engine:
                 with model_unloaded():
-                    explain(run_file(f'{folder}/server.ps1', '-Task', MODEL['task'], '-Port', MODEL['testPort'], '-Python', LAPTOP['python'], '-Measure', names,
+                    explain(run_file(f'{folder}/server.ps1', *source(), '-Port', MODEL['testPort'], '-Python', LAPTOP['python'], '-Measure', names,
                                      *(['-Engine', args.engine] if args.engine else []), *(['-Add', args.add] if args.add else [])))
             else:
                 explain(laptop(f"& '{LAPTOP['python']}' '{folder}/measure.py' {MODEL['url']} {names}", 900).splitlines())

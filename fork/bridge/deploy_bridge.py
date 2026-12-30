@@ -75,7 +75,7 @@ def deploy_laptop(files, tasks):
           for name, source in files.items()),
         (CHANNEL / "laptop/chat-agent.patch.yml", f"{LAPTOP_HOME}/.dsh/chat-agent.patch.yml"),
         *((CHANNEL / f"laptop/{name}", f"{LAPTOP_HOME}/bin/{name}") for name in (
-            "full-speed.ps1", "stay-awake.ps1", "stop-node.mjs", "bridge-up.ps1", "bridge-down.ps1", "restart-laptop.ps1", "install-laptop-tasks.ps1")),
+            "full-speed.ps1", "stay-awake.ps1", "stop-node.mjs", "bridge-up.ps1", "bridge-down.ps1", "restart-laptop.ps1", "switch-local-model.ps1", "install-laptop-tasks.ps1")),
         (HOME / "PycharmProjects/laptop-AGENTS.md", f"{LAPTOP_HOME}/.dsh/AGENTS.md"),
         *((CHANNEL / name, f"{LAPTOP_HOME}/.dsh/{name}") for name in ("HARNESS-BRIDGE.md", "AGENT-CHANNEL.md")),
         (HOME / "PycharmProjects/GROUP-CHAT-DESIGN.md", f"{LAPTOP_HOME}/.dsh/GROUP-CHAT-DESIGN.md"),

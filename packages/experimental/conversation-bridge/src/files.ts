@@ -61,7 +61,7 @@ const IMAGES: ReadonlyArray<readonly [string, RegExp]> = [
 ];
 
 /** What a file is, judged by its content: a name can lie, and nothing here may ever run as a page. */
-export async function inspectFile(path: string): Promise<Pick<Attachment, 'type' | 'width' | 'height'> & { mime: string }> {
+export async function inspectFile(path: string): Promise<Pick<Attachment, 'type' | 'opens' | 'width' | 'height'> & { mime: string }> {
   const file = await open(path, 'r');
   try {
     const { buffer, bytesRead } = await file.read(Buffer.alloc(4096), 0, 4096, 0);
@@ -74,6 +74,9 @@ export async function inspectFile(path: string): Promise<Pick<Attachment, 'type'
     if (start.startsWith('%PDF-')) return { type: 'pdf', mime: 'application/pdf' };
     const utf16 = start.startsWith('\xff\xfe'); // what PowerShell writes
     if (!utf16 && start.includes('\0')) return { type: 'other', mime: 'application/octet-stream' };
+    const entry = utf16 ? undefined : /^(?:\xef\xbb\xbf)?BEGIN:(VCALENDAR|VCARD)\r?\n/i.exec(start)?.[1]?.toUpperCase();
+    if (entry === 'VCALENDAR') return { type: 'text', opens: 'calendar', mime: 'text/calendar; charset=utf-8' };
+    if (entry === 'VCARD') return { type: 'text', opens: 'contact', mime: 'text/vcard; charset=utf-8' };
     return { type: /\.(md|markdown)$/i.test(path) ? 'markdown' : 'text', mime: `text/plain; charset=${utf16 ? 'utf-16le' : 'utf-8'}` };
   } finally {
     await file.close();

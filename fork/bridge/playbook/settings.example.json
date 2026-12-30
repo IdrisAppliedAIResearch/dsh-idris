@@ -8,7 +8,8 @@
     "dshSessions": "C:/Users/user/.dsh/sessions"
   },
   "model": {
-    "task": "MuseStrata",
+    "profile": "laptop-muse-strata",
+    "strata": "C:/Users/user/strata/strata-control-0.1.98",
     "url": "http://127.0.0.1:8081",
     "testPort": 8099,
     "start": "C:/Users/user/bin/switch-local-model.ps1 muse",

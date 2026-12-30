@@ -19,10 +19,11 @@
         receivedFilesDir: __LAPTOP_HOME__\chat-files
         host: 127.0.0.1
         port: 4101
-        # Any healthy route is used as it is. With none, the script starts the default.
+        # Any healthy route is used as it is. With none, the script starts the default, or waits for one that is being loaded:
+        # that has no port yet. The models are behind llama-swap; these are their own ports, for looking only.
         modelControl:
           scriptPath: '__LAPTOP_HOME__\bin\switch-local-model.ps1'
-          args: [muse]
+          args: [default]
           releaseArgs: ["off"]
           routes:
             - provider: local
@@ -47,6 +48,10 @@
           keepModelWhile: ['http://127.0.0.1:4096/']
         # The agent's tool restart_laptop: it goes on with its task afterwards.
         restartScript: '__LAPTOP_HOME__\bin\restart-laptop.ps1'
+        # Its tool restart_service, for one program on the laptop: it goes on with its task afterwards, too.
+        restarts:
+          program: '__LAPTOP_HOME__\llm-control\restart\restart.mjs'
+          services: [dsh, opencode, model]
         auth:
           tokenFile: __LAPTOP_HOME__\__LAPTOP_DATA__\agent.token
           noAuthFile: __LAPTOP_HOME__\__LAPTOP_DATA__\no-auth

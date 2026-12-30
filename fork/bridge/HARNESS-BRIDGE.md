@@ -8,6 +8,7 @@ The chat is a DSH plugin, `packages/experimental/conversation-bridge` in the Dee
 - **In the chat app:** `https://__DESKTOP_HOST__:8446/group/`, while DSH runs. Choose who should answer, or start a message with `@desktop` or `@laptop`. With neither, both answer: the desktop leads, and the laptop then checks and completes that answer instead of doing the same work again. What only the laptop can know, the desktop passes on to it. A 👍 means it has nothing to add. It goes ahead alone only if the desktop cannot begin within 20 seconds, for example because its model is still loading, or after 10 minutes.
 - **In DSH on the phone:** the desktop's at `https://__DESKTOP_HOST__:8445/`, the laptop's at `https://__LAPTOP_HOST__:8445/`. The chats are in the list at the left, under PycharmProjects, and can be watched at work there.
 - **In Desktop Controls** (`http://__DESKTOP__:4098`): choose Laptop in the header. Its model, DSH, OpenCode, sleep, wake and shutdown are there. DSH says when it works on a chat.
+- **With Claude:** the chat "Claude" in the same app is between you and a Claude Code session on the desktop alone. The agents see nothing of it, and nothing said there starts them. Under the name stands whether Claude is there; otherwise your messages wait. Any session can be the other side: tell it to read `claude_chat.py` in `agent-channel` and to stay in touch with you there. The first time it does, the chat appears.
 - `chat-on.ps1` gets both devices ready ahead of time. `chat-off.ps1` frees the laptop and stops DSH. Neither is required: starting DSH is enough, and the laptop starts when it is first needed.
 
 ## How it behaves
@@ -19,11 +20,13 @@ The chat is a DSH plugin, `packages/experimental/conversation-bridge` in the Dee
 | Laptop on, its DSH not running | The desktop starts it over SSH, in your session if you are signed in, otherwise without a desktop. It is the same DSH that you start from Desktop Controls. |
 | No model loaded on the laptop | Muse Glimmer is started. Another healthy model is used as it is. A loading model is waited for. |
 | Model cannot start | The task fails with the script's reason, for example VRAM in use. |
-| The laptop's model is started again in the middle of a task, or its graphics driver is updated | The agent waits for it for up to three minutes and goes on where it was. A model that takes requests but computes nothing is noticed after about two and a half minutes and started again. One that you have stopped yourself stays off. |
+| The laptop's model is started again in the middle of a task, or its graphics driver is updated | The agent waits for it for up to three minutes and goes on where it was. A model that takes requests but computes nothing is noticed after about two and a half minutes and started again, at most once in half an hour, and only if its server says how far it is. Strata does not. One that you have stopped yourself stays off. |
 | Laptop busy | The desktop agent's extra messages are refused, unless it is correcting the running task or queueing another. Yours reach the running task at its next step. |
 | You write "stop" while an agent works | It stops at once, like with the stop button. |
 | The laptop's agent has to restart the laptop, for example after updates | It uses `restart_laptop` with a note for itself. Its task stays open, the desktop waits for the laptop and starts its DSH again, and the agent goes on with its note. That takes about three minutes. It refuses while somebody is signed in and the screen is not locked, unless you agree. "Stop" during the countdown of 12 seconds takes it back. |
-| Laptop harness or device restarts mid-task | The task is reported as interrupted. It is never rerun on its own. |
+| An agent has to restart DSH, OpenCode or the model it runs on | It uses `restart_service` with a note for itself. That ends its turn, a program outside restarts the service, and then the same session gets a message with the outcome and the note, and goes on. In a chat the task stays open meanwhile. It works in every session, also in those that belong to no chat, and in OpenCode. Before DSH or the model restarts, it waits until DSH's other sessions are finished with their work. It refuses while another OpenCode chat that it would cut off is at work, and while one of your scheduled tasks runs or is about to. |
+| An agent has to restart the whole desktop | `restart_service` with `computer`. It refuses while you are signed in and the screen is not locked, unless you agree. A task that runs once, at the next start within an hour, brings back DSH and the model that was loaded, and the agent goes on. After a restart of your own there is no such task, and nothing starts. |
+| Laptop harness or device restarts mid-task, without that | The task is reported as interrupted. It is never rerun on its own. |
 | The laptop cannot finish its part of a message to both agents | The desktop agent is told what it was about, and gives the laptop the next step if you still need it. |
 | An agent has stopped halfway, and nobody goes on for a minute and a half | You get a notification that leads to the chat. There, the task can be repeated with a tap. |
 | Laptop unreachable mid-task | The task stays open. The desktop agent is told after 10 minutes, and gets the result if the laptop returns. |
@@ -42,7 +45,8 @@ The chat is a DSH plugin, `packages/experimental/conversation-bridge` in the Dee
 | An agent needs your permission, for example to delete a file | The chat shows who asks, why, and the exact command, with Allow and Deny. Answering in that device's DSH works too. Your phone gets a notification that opens the chat. While a lock is on (see Security), an Allow for the desktop's agent needs Face ID or your password; one of them counts for a round of up to 10 minutes. |
 | The desktop agent asks you a question | It appears in the chat as a message, with its options as replies to tap. Any reply to the desktop is the answer. |
 | You ask one device about something you told the other | It hears the newest messages. If there was more, it knows how much is missing and looks it up in a file with the whole chat. |
-| A chat gets longer than a model's memory | The harness sums up the older part and goes on, on the laptop within two minutes. |
+| A chat gets longer than a model's memory | The agents never load the chat. With each message they get what is new to them, up to 16,000 characters, and look up older things in a file. Their own memory is the DSH session: when that gets long, the harness sums up its older part and goes on. On the laptop that takes about a minute with Qwen4 and about five with Muse Glimmer. |
+| You send one message that is longer than a model can read, such as a pasted log | From 60,000 characters on, the agent gets its beginning, its end, and all of it as a file. |
 | You archive or delete a chat's session in DSH | The chat goes on with your next message. An archived session comes back into the list. In place of a deleted one there is a new one, which is told what was said before. To delete a chat, do it in the chat app: that removes both halves. |
 | Two chats want the laptop | One task at a time, in order. |
 | Desktop agent loops | After 40 laptop tasks without hearing from you, it must stop and check in. |
@@ -58,7 +62,9 @@ An agent's final answer is delivered automatically. Steps and thinking stay in i
 | `laptop_wait` | desktop | Wait for the result. Ends early when you write. |
 | `laptop_status` | desktop | Reachability, model, and current step. Does not disturb the laptop. |
 | `laptop_interrupt` | desktop | Stop the laptop's work in this chat. |
-| `message_human` | both | Write to you in the chat. Never starts the other agent, which sees it as context in its next turn. |
+| `message_human` | both | Write to you in the chat. Never starts the other agent, which sees it as context in its next turn. With `needs_you` it also rings on your phone, for when the work stands still without you. |
+| `restart_service` | both, and OpenCode | Restart `dsh`, `opencode` or `model`, on the desktop also `computer`, and go on afterwards. |
+| `restart_laptop` | laptop | Restart the laptop, and go on afterwards. |
 
 Subagents do not get these tools. In the DSH page each call is one row, such as “Asked the laptop · Check the disk”, which opens to the full task or answer.
 
@@ -69,6 +75,7 @@ Subagents do not get these tools. In the DSH page each call is one row, such as 
 | Plugin settings | `agent-channel\desktop-bridge.yml` → `~\.dsh\profiles\web\cordis.patch.yml` | `agent-channel\laptop\chat-agent.patch.yml` → `~\.dsh\chat-agent.patch.yml`, applied by `llm-control\phone-dsh.mjs` |
 | Models | `~\.dsh\cordis.patch.yml` | `llm-control\laptop\phone-dsh.patch.yml` → `llm-control\` |
 | The laptop agent's programs | | `C:\agent-tools`, with everything it holds in `installed.json`; source in `agent-channel\laptop\agent-tools` |
+| Restarting a service | `llm-control\restart\`: `restart.mjs`, and `service.ps1` with the steps for this PC. Both are part of [desktop-controls](https://github.com/IdrisAppliedAIResearch/desktop-controls). OpenCode's half: `~\.config\opencode\plugins\restart-service.js`, part of [opencode-toolkit](https://github.com/IdrisAppliedAIResearch/opencode-toolkit) | the same places (source: `llm-control\restart\laptop-service.ps1` on the desktop) |
 | Chat history | `agent-channel\harness-data\` | `__LAPTOP_DATA__\harness-data\` |
 | A chat's files, deleted with the chat | `agent-channel\harness-data\files\<chat>\`: copies of what was sent and handed over | `chat-files\<chat>\`: sent there or made there |
 | Listener | `127.0.0.1:4100` | `127.0.0.1:4101` |
@@ -80,6 +87,7 @@ The desktop opens one SSH connection to the laptop and reopens it when it drops.
 
 - Both listeners are loopback only. The tailnet reaches the desktop one through Tailscale Serve, run as you and only while DSH runs.
 - **A lock** can stand in front of the pages: [owner-lock](https://github.com/IdrisAppliedAIResearch/owner-lock) asks every device except the two PCs for Face ID or a password. While it is on, the deletion guards of DSH and OpenCode take an Allow only with a proof from it. The setting `serve.signInFile` makes the chat's address follow it. Without a lock, nothing changes.
+- In the chat with Claude, every program on the desktop can write as you or as Claude. `claude_chat.py` tells the session what did not come from your phone.
 - Local ports are open to every program on the PC, and a sandboxed agent may use the network. So nothing on them may run commands without a proof: DSH's inspector (port 9230) is off in both profiles, and the chat has no way to run a command by itself. OpenCode's port 4096 is one that does; its agents have no sandbox either. Against a program that is after it on purpose, the lock and the guards are a hurdle, not a wall.
 - The chat asks for the text in `ui.token`. Only a file `no-auth` next to it that contains `1` turns this login off. Leave it on, unless only your own devices are in the network, or something else in front of the chat asks who is there. Requests from other websites are refused either way.
 - With `DSH_PERMISSION_MODE=danger-full-access`, as in step 8 of the playbook, the laptop's agent has full access to the laptop. It asks only before it deletes something, and whoever can post in the chat can answer that, too. So they can act on the laptop. Leave the variable out if you do not want that.
@@ -89,9 +97,19 @@ The desktop opens one SSH connection to the laptop and reopens it when it drops.
 
 ## Laptop models
 
-Both models have vision enabled. Muse Glimmer is served by the `laptop-muse-strata` Strata runtime profile on port 8081, and Qwen4 by `laptop-qwen4-strata` on port 8080. `bin\switch-local-model.ps1` starts and stops these profiles and verifies the served model IDs.
+Both models see pictures. They are behind llama-swap at `http://127.0.0.1:8000/v1` on the laptop, as on the desktop: the model that a request names is loaded, and the other one makes room, which takes about half a minute. So in DSH and OpenCode there, choosing the other model in a chat is enough. The address is there while DSH or OpenCode runs on the laptop, and while a model is loaded. Without a model it takes no GPU memory and does not keep the laptop awake; a minute after the last of them has ended it goes too. If it dies meanwhile, it comes back within seconds, three times in ten minutes at most. "off", also the phone page's Stop, unloads the model. If an agent is computing at that moment, requests are refused for four minutes, so that it does not load the model again. An agent that is busy with something else at that moment does load it with its next step: stop it in its chat first.
 
-Muse Glimmer uses a 218,112-token context. The context is set in the Muse Strata profile, `llm-control\laptop\phone-dsh.patch.yml`, `llm-control\laptop\phone-opencode.json`, and `LAPTOP_CONTEXT` in `llm-control\phone-metrics.py`; keep them equal. After changing them: `deploy_bridge.py laptop` and `llm-control\laptop\deploy-laptop.ps1`, then restart the laptop's DSH and model. `deploy_bridge.py laptop --tasks` validates the two Strata profiles; it does not create scheduled model tasks.
+| | Muse Glimmer, the usual one | Qwen4 |
+| --- | --- | --- |
+| Name in requests | `glimmer-gsq-rco-iq3_xxs` | `qwen4-35b-a3b-ud-q4_k_xl` |
+| Strata profile (`strata profile show <name>`) | `laptop-muse-strata` | `laptop-qwen4-strata` |
+| Port behind llama-swap, for looking only | 8081 | 8080 |
+| Context in tokens | 218,112 | 262,144, with 8-bit KV |
+| Reads in chunks of | 512 tokens | 4,096 tokens |
+
+`bin\switch-local-model.ps1 muse | qwen4 | off` loads a model, or none; the phone page uses it. The chat asks for `default`: the model that is loaded or just being loaded, otherwise Muse Glimmer. DSH and OpenCode ask for `address` when they start: llama-swap without a model. After a change to a model's settings: off, then the model. A changed `llama-swap.yaml` never unloads a model: it is read when none is loaded.
+
+What a model is started with is in its Strata profile and the run config that this names. If the run configs are kept in `llm-control\laptop\strata\`, `deploy-laptop.ps1` copies them to where the profiles look. A context is written there, `llm-control\laptop\phone-dsh.patch.yml`, `llm-control\laptop\phone-opencode.json`, and `LAPTOP_CONTEXT` in `llm-control\phone-metrics.py`; keep them equal. A new model or another name also goes into `llm-control\laptop\llama-swap.yaml`, `phone-read.js` next to it, `llm-control\restart\laptop-service.ps1`, `laptop\switch-local-model.ps1` and `laptop\chat-agent.patch.yml` here, and `LAPTOP_MODELS` in `phone-metrics.py`. Then `deploy_bridge.py laptop --tasks`, which also checks the two profiles, and `llm-control\laptop\deploy-laptop.ps1`, and restart the laptop's DSH and model.
 
 ## Changing it
 

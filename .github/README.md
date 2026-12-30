@@ -10,7 +10,7 @@ An **unofficial fork** of [DeepSeek Harness](https://github.com/deepseek-ai/deep
 ## What we added
 
 - **[fork](https://github.com/IdrisAppliedAIResearch/dsh-idris/tree/idris/fork)**: plugins for running DSH with local models (guarded removals, a safe browser, research, dictation, work for several local agents), skills, and everything that puts one agent on a desktop and one on a laptop into the same chat. It includes a [guide for bringing another device on board](https://github.com/IdrisAppliedAIResearch/dsh-idris/blob/idris/fork/bridge/playbook/README.md).
-- **[conversation-bridge](https://github.com/IdrisAppliedAIResearch/dsh-idris/tree/idris/packages/experimental/conversation-bridge)**: the plugin behind that chat. Its app is [agent-group-chat](https://github.com/IdrisAppliedAIResearch/agent-group-chat).
+- **[conversation-bridge](https://github.com/IdrisAppliedAIResearch/dsh-idris/tree/idris/packages/experimental/conversation-bridge)**: the plugin behind that chat. Its app is [agent-group-chat](https://github.com/IdrisAppliedAIResearch/agent-group-chat). It also has a chat for you and Claude Code alone, and a tool with which an agent restarts what it runs on and goes on afterwards.
 
 ## Before you use it
 

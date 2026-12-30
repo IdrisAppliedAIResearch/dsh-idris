@@ -697,7 +697,7 @@ it('starts the model again when an agent has waited for it for too long', async 
   let frozen = 0;
   let shell!: StubShell;
   const server = await listen((request, response) => {
-    if (request.url === '/slots') { frozen += 1; response.end('[{"id_task":1,"is_processing":true}]'); } else response.writeHead(shell.commands.at(-1)?.endsWith("'off'") === true ? 500 : 200).end();
+    if (request.url === '/slots') { frozen += 1; response.end('[{"id_task":1,"is_processing":true,"n_prompt_tokens_processed":5}]'); } else response.writeHead(shell.commands.at(-1)?.endsWith("'off'") === true ? 500 : 200).end();
   });
   const model = { provider: 'mock', model: 'mock', healthUrl: `${server}/health` };
   const pair = await makePair({ laptopConfig: { modelControl: {
@@ -816,4 +816,43 @@ it('never reports a task as finished without its answer', async () => {
   };
   expect(await finished()).toEqual([]);
   expect(await finished()).toEqual(['42']);
+});
+
+describe('a chat that gets very long', () => {
+  it('never fills an agent\'s memory: it gets what is new, up to a fixed size, however much there is', async () => {
+    const pair = await makePair();
+    const laptop = await pair.startLaptop([textResponse('laptop here')]);
+    const desktop = await pair.startDesktop([textResponse('desktop here')]);
+    // Years of chat, of which this agent has seen nothing: four million characters.
+    for (let index = 0; index < 400; index += 1) {
+      const message = { ...desktop.manager.messageHuman('chat', `${index} ${'word '.repeat(2_000)}`) };
+      expect(message.text.length).toBeGreaterThan(9_000);
+    }
+    desktop.manager.sendHuman('chat', { text: 'and now?' });
+    await settled(desktop);
+    for (const agent of [desktop.agent(), laptop.agent()]) {
+      const seen = inputs(agent).join('\n');
+      expect(seen).toContain('and now?');
+      expect(seen.length).toBeLessThan(60_000);
+    }
+    expect(inputs(laptop.agent()).join('\n')).toMatch(/earlier messages are left out here/);
+  });
+
+  it('gives a message that alone would fill it as a file, with its beginning and its end', async () => {
+    const pair = await makePair();
+    const laptop = await pair.startLaptop([textResponse('laptop here')]);
+    const desktop = await pair.startDesktop([textResponse('desktop here')]);
+    const log = `What is wrong here?\n${'2026-12-30 all is well\n'.repeat(60_000)}ERROR: the disk is full`;
+    desktop.manager.sendHuman('chat', { text: log });
+    await settled(desktop);
+    for (const agent of [desktop.agent(), laptop.agent()]) {
+      const seen = inputs(agent).findLast(text => text.includes('What is wrong here?'))!;
+      expect(seen.length).toBeLessThan(60_000);
+      expect(seen).toContain('ERROR: the disk is full');
+      const path = /All of it is in (.+?)\. Search it/.exec(seen)![1]!;
+      expect(await readFile(path, 'utf8')).toBe(log);
+    }
+    // The person still sees all of what they wrote.
+    expect(texts(desktop)[0]).toBe(log);
+  });
 });

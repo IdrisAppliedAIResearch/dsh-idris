@@ -1,13 +1,14 @@
 /** What a bridge tool call says in one line, and what it holds when opened. No DOM here. */
 
 export type RowState = 'preparing' | 'running' | 'ok' | 'error' | 'stopped'
+export type BridgeIcon = 'laptop' | 'person' | 'restart'
 
 export interface BridgeRowModel {
   readonly title: string
   readonly summary: string
   /** Full text behind the row, or nothing when the line already says it all. */
   readonly body: string
-  readonly icon: 'laptop' | 'person'
+  readonly icon: BridgeIcon
 }
 
 type Arguments = Record<string, unknown>
@@ -19,7 +20,10 @@ const TITLES: Record<string, Record<RowState, string>> = {
   laptop_fetch: titles('Copying from the laptop', 'Copied from the laptop', 'Could not copy from the laptop'),
   laptop_interrupt: titles('Stopping the laptop', 'Stopped the laptop', 'Could not stop the laptop'),
   message_human: titles('Messaging you', 'Message to you', 'Message not sent'),
+  restart_service: titles('Restarting', 'Restarted', 'Could not restart'),
+  restart_laptop: titles('Restarting this laptop', 'Restarting this laptop', 'Could not restart this laptop'),
 }
+const SERVICES: Record<string, string> = { dsh: 'DSH', opencode: 'OpenCode', model: 'the model', computer: 'the PC' }
 const SENT: Record<string, string> = { steer: 'Corrected the laptop', queue: 'Queued for the laptop' }
 
 export const BRIDGE_TOOLS: readonly string[] = Object.keys(TITLES)
@@ -45,11 +49,23 @@ export function headline(value: string): string {
   return line.replace(/^(?:#+|[-*>]|\d+\.)\s+/, '').replaceAll(/\*\*|`/g, '')
 }
 
+/** The harness and the model restart only after the call, when the turn is over. A notice says how that went, so until then nothing has restarted. */
+function restartRow(state: RowState, args: Arguments, result: string): BridgeRowModel {
+  const words = TITLES.restart_service!
+  const title = `${state === 'stopped' || (state === 'ok' && !/ has restarted/.test(result)) ? words.running : words[state]} ${SERVICES[text(args.service)] ?? ''}`.trim()
+  const note = text(args.note)
+  if (state === 'error') return { title, summary: headline(result), body: [result, note].filter(Boolean).join('\n\n'), icon: 'restart' }
+  return { title, summary: state === 'stopped' ? 'Stopped' : headline(note), body: note, icon: 'restart' }
+}
+
 export function bridgeRow(tool: string, state: RowState, argsRaw: string, result: string): BridgeRowModel {
   const args = parse(argsRaw)
+  if (tool === 'restart_service') return restartRow(state, args, result)
+  // The restart itself cuts this call off, so that is no failure.
+  if (tool === 'restart_laptop' && state !== 'error') return { title: TITLES.restart_laptop![state], summary: headline(text(args.note)), body: text(args.note), icon: 'restart' }
   const title = TITLES[tool]?.[state] ?? tool
   const message = text(args.message)
-  const icon = tool === 'message_human' ? 'person' : 'laptop'
+  const icon = tool === 'message_human' ? 'person' : tool === 'restart_laptop' ? 'restart' : 'laptop'
   if (state === 'error') return { title, summary: headline(result), body: result, icon }
   if (state === 'stopped') return { title: TITLES[tool]?.running ?? tool, summary: 'Stopped', body: message, icon }
   switch (tool) {

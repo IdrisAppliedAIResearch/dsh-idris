@@ -34,6 +34,10 @@ Each conversation has one folder on the laptop under `receivedFilesDir`. Every m
 
 A message can carry files: a document from the person, up to 25 MB (`kind: "file"` with `name` and `data_base64`), what `laptop_send` sent, files in the laptop's folder that the laptop agent's answer names, files the desktop agent presented, and files that its answer names and that it wrote, or that appeared in its workspace or among the temporary files during that turn. So a picture made only for the chat can stay a temporary file. For pictures the message also gives the width and height, if the file tells them. A document reaches every agent that the message is for, and the other one as soon as the person asks it something. All are copies from that moment, served by `GET /api/files/<message>/<number>` as plain text, pictures, PDF or a download, never as a page. Names that look like keys or credentials are left out.
 
+## A chat with a guest
+
+`POST /api/conversations` with `with: "claude"` opens a chat between the person and one program on the desktop, for example a Claude Code session. There is one such chat, and asking again gives the same. No harness takes part in it, and nothing said there reaches an agent or the laptop. The guest reads `GET /api/state?as=claude&conversation=…`, which also counts as being there, and writes with `POST /api/conversations/{id}/guest` `{text, files, choices, reply_to, read, working}`. Only requests from the desktop itself are taken as the guest's. What the person writes carries `via`, the address of their device, if it came from another one. `fork/bridge/claude_chat.py` is a complete guest.
+
 ## Models
 
 `modelControl` (laptop) probes fixed health URLs and runs one fixed script when nothing is loaded. `desktopModel` (desktop) reads the loaded model from the gateway and can start one through Desktop Controls for a message from the person. Bridge turns are sent to the model that is loaded, whatever the session used before. When that changes in the middle of a chat, the agent is told, in the same words as by the newer harness. A session on another provider is left alone.
@@ -47,9 +51,12 @@ See `src/config.ts`. `preset` names the agent preset for the chats' sessions, so
 Main agents get a short prompt section and these tools; subagents get neither.
 
 - Desktop: `laptop_send`, `laptop_fetch`, `laptop_wait`, `laptop_status`, `laptop_interrupt`, `message_human`.
-- Laptop: `message_human`.
+- Laptop: `message_human`, and `restart_laptop` with `restartScript`.
+- Both, with `restarts`: `restart_service`.
 
-`message_human` posts to the person and never starts the other device, which only keeps the message as context for its own next turn.
+`message_human` posts to the person and never starts the other device, which only keeps the message as context for its own next turn. With `needs_you`, the chat is marked as waiting for the person, and a notifier can ring.
+
+`restart_service` restarts what the agent runs on: the harness, OpenCode, the local model, or with `computer` the whole PC. The call ends the turn, except for OpenCode, for which the agent simply waits. Once the session is at rest, `restarts.program` does it from outside of the harness, with the script `service.ps1` beside it, and then the same session gets a message with the outcome and the agent's own note. In a chat the turn stays open meanwhile. It works in every session, also in those that belong to no chat. The program is part of [desktop-controls](https://github.com/IdrisAppliedAIResearch/desktop-controls); without `restarts` there is no such tool.
 
 `laptop_send` is refused while the laptop is busy with the same chat, unless `mode` says `steer` or `queue`, and after `peer.maxUnattendedTasks` without a message from the person. Messages from anyone but the person carry the sender's name in their text, because models do not see message sources. Their durable source uses the `notice` form, so the harness shows each as a one-line row.
 

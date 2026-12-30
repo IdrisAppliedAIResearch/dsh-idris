@@ -4,7 +4,7 @@ import { isAbsolute } from 'node:path';
 import type {
   Attachment, Audience, BridgeMessage, Device, MessageChannel, MessageKind, TurnRecord,
 } from './router.ts';
-import { MESSAGE_CHANNELS } from './router.ts';
+import { isGuest, MESSAGE_CHANNELS } from './router.ts';
 import type { ModelStatus } from './model.ts';
 import { fileBlob, isPixels, MAX_HANDOVER_FILES, storeFile, type FileEntry } from './files.ts';
 import { isRecord, isTurn } from './store.ts';
@@ -27,6 +27,7 @@ export interface WireMessage {
   /** What a recording says. */
   readonly heard?: string;
   readonly reply_to?: string;
+  readonly needs_you?: boolean;
   /** Files the laptop agent hands over with its answer; read it with {@link handoverFrom}. */
   readonly files?: unknown;
 }
@@ -38,6 +39,7 @@ export interface Handover {
 }
 
 const FILE_TYPES: ReadonlySet<unknown> = new Set(['text', 'markdown', 'image', 'pdf', 'other']);
+const ENTRIES: ReadonlySet<unknown> = new Set(['calendar', 'contact']);
 
 /** Files that came with a message, or nothing if any part of it is not what it should be. */
 export function handoverFrom(wire: WireMessage): Handover | undefined {
@@ -46,7 +48,7 @@ export function handoverFrom(wire: WireMessage): Handover | undefined {
   if (!isRecord(files) || typeof files.folder !== 'string' || !Array.isArray(files.items) || !/^[\w-][\w.-]*$/.test(wire.id)) return undefined;
   const items = files.items.flatMap((item: unknown) => isRecord(item) && typeof item.name === 'string' && item.name !== ''
     && !isAbsolute(item.name) && !item.name.split(/[\\/]/).includes('..') && Number.isSafeInteger(item.size) && FILE_TYPES.has(item.type)
-    ? [{ name: item.name, size: item.size, type: item.type, ...(isPixels(item.width) && isPixels(item.height) ? { width: item.width, height: item.height } : {}) } as Attachment] : []);
+    ? [{ name: item.name, size: item.size, type: item.type, ...(ENTRIES.has(item.opens) ? { opens: item.opens } : {}), ...(isPixels(item.width) && isPixels(item.height) ? { width: item.width, height: item.height } : {}) } as Attachment] : []);
   return items.length === 0 || items.length !== files.items.length || items.length > MAX_HANDOVER_FILES ? undefined : { folder: files.folder, items };
 }
 
@@ -116,10 +118,12 @@ export interface SyncResponse {
 }
 
 export function toWire(message: BridgeMessage): WireMessage {
+  const { sender } = message;
+  if (isGuest(sender)) throw new Error('a chat with a guest stays on this computer');
   return {
     id: message.id,
     conversation_id: message.conversationId,
-    sender: message.sender,
+    sender,
     kind: message.kind,
     text: message.text,
     raw_text: message.rawText,
@@ -130,6 +134,7 @@ export function toWire(message: BridgeMessage): WireMessage {
     // Whoever has the words needs no recording.
     ...(message.heard !== undefined ? { heard: message.heard } : message.dataBase64 === undefined ? {} : { data_base64: message.dataBase64 }),
     ...(message.replyTo === undefined ? {} : { reply_to: message.replyTo }),
+    ...(message.needsYou === true ? { needs_you: true } : {}),
   };
 }
 

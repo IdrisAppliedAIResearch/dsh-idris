@@ -133,6 +133,27 @@ describe('SessionBinding', () => {
     await agent.whenIdle();
   });
 
+  it('says when the harness sums up a long session, and when its model does not answer', async () => {
+    const seen: string[] = [];
+    const ctx = await makeContext(['hang']);
+    const agent = await ctx.agentLoop.create(SessionId('session'), { provider: 'mock', model: 'mock' });
+    const binding = new SessionBinding(ctx.agents, {
+      device: 'laptop', sessionId: SessionId('session'), cwd: 'C:\\Temp', onSettled: () => undefined,
+      onProgress: (_ids, { tool, retrying }) => { seen.push(retrying === undefined ? tool ?? '-' : `${retrying.tries} ${retrying.reason}`); },
+    });
+    ctx.on('session/event', (session, event) => { binding.observe(session, event); });
+    await binding.submit(task('one'));
+    await until(() => agent.status === 'running' && seen.length > 0, 'the turn has begun');
+    seen.length = 0;
+    const happens = (type: string, data: object): void => { binding.observe({ id: 'session' } as unknown as Session, { type, data } as unknown as SessionEvent); };
+    happens('compaction/start', {});
+    happens('compaction/end', {});
+    happens('llm/retry', { retry: 5, failure: { message: 'Connection error.' } });
+    expect(seen).toEqual(['compaction', '-', '5 Connection error.']);
+    binding.cancel();
+    await agent.whenIdle();
+  });
+
   it('keeps turns the person started in the harness private', async () => {
     const { agent, settled } = await bind([textResponse('private')]);
     agent.followup(createMessage({ role: 'user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }));

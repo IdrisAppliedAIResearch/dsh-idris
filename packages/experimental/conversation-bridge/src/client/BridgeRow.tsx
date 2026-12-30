@@ -1,15 +1,16 @@
 import { useState, type KeyboardEvent, type ReactNode } from 'react'
 import { IconChevronDownOutlineRegular, IconInspectOutlineRegular, TextShimmer } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
-import { bridgeRow, type RowState } from './rows.ts'
+import { bridgeRow, type BridgeIcon, type RowState } from './rows.ts'
 import css from './BridgeRow.module.css'
 
-const SHAPES: Record<'laptop' | 'person', ReactNode> = {
+const SHAPES: Record<BridgeIcon, ReactNode> = {
   laptop: <><rect x="4" y="5" width="16" height="11" rx="2" /><path d="M2 20h20" /></>,
   person: <><circle cx="12" cy="8" r="4" /><path d="M5 21a7 7 0 0 1 14 0" /></>,
+  restart: <><path d="M21 12a9 9 0 1 1-9-9c2.5 0 4.9 1 6.7 2.7L21 8" /><path d="M21 3v5h-5" /></>,
 }
 
-const Icon = ({ shape }: { shape: 'laptop' | 'person' }) => (
+export const Icon = ({ shape }: { shape: BridgeIcon }) => (
   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>{SHAPES[shape]}</svg>
 )
 

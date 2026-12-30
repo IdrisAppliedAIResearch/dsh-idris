@@ -29,6 +29,9 @@ export interface ModelGate {
 const sleep = (ms: number): Promise<void> => new Promise(resolve => { setTimeout(resolve, ms); });
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
+/** So long a model that was frozen is not started again a second time. */
+const ONE_THAW_MS = 30 * 60_000;
+
 /** Share one in-flight start between every caller. */
 class SingleFlight<T> {
   private current: Promise<T> | undefined;
@@ -56,6 +59,7 @@ export class ScriptModelGate implements ModelGate {
   private launching = false;
   /** What the server said about its work when it was last asked for a waiting agent, and since when it says that. */
   private standstill: { readonly work: string; readonly since: number } | undefined;
+  private thawedAt = 0;
 
   /** `marker` is a file that exists while the loaded model is one this gate loaded, and not the human. A restarted harness still sees it. */
   constructor(private readonly control: ModelControlConfig, private readonly shell: () => ShellExecutor | undefined, private readonly marker: string) {}
@@ -132,7 +136,10 @@ export class ScriptModelGate implements ModelGate {
       return false;
     }
     if (Date.now() - this.standstill.since < (this.control.frozenAfterMs ?? 60_000) || this.control.releaseArgs === undefined) return false;
+    // If that did not help, once more would not either, and every time the model loses what it has read so far.
+    if (Date.now() - this.thawedAt < ONE_THAW_MS) return false;
     this.standstill = undefined;
+    this.thawedAt = Date.now();
     const { own } = this;
     await this.release();
     await this.ensure();
@@ -169,7 +176,9 @@ async function workOf(route: ModelRouteConfig): Promise<string | undefined> {
     }
     const slots: unknown = await response.json();
     const busy = Array.isArray(slots) ? slots.filter(slot => isRecord(slot) && slot.is_processing === true) as Record<string, unknown>[] : [];
-    return busy.length === 0 ? undefined : JSON.stringify(busy.map(slot => [slot.id_task, slot.n_prompt_tokens_processed, slot.next_token]));
+    const work = busy.map(slot => [slot.id_task, slot.n_prompt_tokens_processed, slot.next_token]);
+    // Strata only says that it is busy, not how far it is. That looks the same all the time, also in the middle of good work.
+    return work.length === 0 || work.some(([, read, next]) => read === undefined && next === undefined) ? undefined : JSON.stringify(work);
   } catch (error: unknown) {
     return error instanceof Error && error.name === 'TimeoutError' ? 'no answer' : undefined;
   }

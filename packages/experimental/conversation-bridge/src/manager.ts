@@ -37,10 +37,11 @@ import {
   type Handover, type SyncRequest, type SyncResponse, type TurnDelivery, type OwnerRequest, type WireApproval, type WireMessage,
 } from './remote.ts';
 import {
-  ConversationRouter, isOpen, otherDevice, parseAudience, DEVICES, PREPARING_MODEL,
-  type Attachment, type BridgeMessage, type Device, type MessageKind, type SentFiles,
+  ConversationRouter, isGuest, isOpen, otherDevice, parseAudience, DEVICES, PREPARING_MODEL,
+  type Attachment, type BridgeMessage, type Device, type Guest, type MessageKind, type SentFiles,
   type TurnRecord,
 } from './router.ts';
+import { RESTART_TOOL, Restarts, type RestartsOptions } from './restart.ts';
 import { isRecord, JsonFile, JsonRouterStore, moveFile, readJson } from './store.ts';
 
 interface Managed {
@@ -71,6 +72,21 @@ export interface HumanInput {
   readonly dataBase64?: string;
   readonly replyTo?: string;
   readonly files?: SentFiles;
+  /** Address of the device it was written on, if that is not this computer. */
+  readonly via?: string;
+}
+
+/** What a guest does in its chat, each part on its own or together. */
+export interface GuestInput {
+  readonly text?: string;
+  /** Files and folders on this computer, handed over as they are now. */
+  readonly files?: readonly string[];
+  readonly choices?: readonly string[];
+  readonly replyTo?: string;
+  /** Messages of the person it has seen. */
+  readonly read?: readonly string[];
+  /** Shown as typing for as long as it is set. */
+  readonly working?: boolean;
 }
 
 export interface CreateConversationInput {
@@ -78,6 +94,8 @@ export interface CreateConversationInput {
   readonly cwd?: string;
   /** For tests and scripts: notifiers do not follow this chat. */
   readonly quiet?: boolean;
+  /** The person's chat with a guest alone. There is one, so asking again gives the same. */
+  readonly with?: Guest;
 }
 
 export interface LaptopReport {
@@ -113,6 +131,8 @@ export interface PendingApproval {
 export interface Presence {
   readonly desktop: { readonly model: ModelStatus; readonly working: boolean };
   readonly laptop: LinkStatus & { readonly model: ModelStatus; readonly working: boolean };
+  /** Whether Claude listens on its chat right now. */
+  readonly claude: { readonly state: 'online' | 'away'; readonly working: boolean };
 }
 
 export type SendResult =
@@ -126,7 +146,16 @@ export type WaitResult =
 
 const LOST_AFTER_MS = 10 * 60_000;
 const MAX_CONTEXT_CHARS = 16_000;
+/**
+ * The harness sums up the older part of a conversation when it gets too long, but never the message that is being answered.
+ * One that fills the model's memory by itself could neither be answered nor summed up, again and again.
+ */
+const MAX_PROMPT_CHARS = 60_000;
 const DELETED_KEPT_MS = 7 * 24 * 3_600_000;
+/** A guest asks for news at least every half minute. */
+const GUEST_AWAY_MS = 90_000;
+/** One that works may be silent for longer than that, but not for ever. */
+const GUEST_WORKS_MS = 20 * 60_000;
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
 async function readToken(path: string): Promise<string> {
@@ -142,6 +171,7 @@ function isConversationConfig(value: unknown): value is ConversationConfig {
   const text = (key: string): boolean => typeof value[key] === 'string' && value[key] !== '';
   return text('id') && text('sessionId') && text('title') && text('cwd')
     && (value.peerSessionId === undefined || text('peerSessionId'))
+    && (value.with === undefined || isGuest(value.with))
     && (value.provider === undefined || typeof value.provider === 'string')
     && (value.model === undefined || typeof value.model === 'string')
     && (value.maxTokens === undefined || (Number.isSafeInteger(value.maxTokens) && Number(value.maxTokens) > 0));
@@ -256,6 +286,10 @@ export class BridgeManager {
   private readonly lostNotified = new Set<string>();
   private readonly missing = new Map<string, number>();
   private readonly notifying = new Set<string>();
+  /** For agents that restart what they run on, if this device is set up for it. */
+  readonly restarts: Restarts | undefined;
+  private guestSeenAt = 0;
+  private guestWorksIn: string | undefined;
   /** Recordings that are being listened to. Their turns wait for the words. */
   private readonly hearing = new Map<string, Promise<void>>();
   private readonly questions = new Map<string, { items: readonly AskUserQuestionItem[]; answer: (answer: AskUserQuestionAnswer) => void }>();
@@ -267,12 +301,14 @@ export class BridgeManager {
   private readonly registry: JsonFile<readonly ConversationConfig[]>;
   private readonly tombstones: JsonFile<readonly string[]>;
 
-  constructor(private readonly ctx: Context, private readonly config: Config) {
+  constructor(private readonly ctx: Context, private readonly config: Config, restarting: Omit<RestartsOptions, 'folder' | 'open'> = {}) {
     this.registry = new JsonFile(join(config.dataDir, 'conversations.json'));
     this.tombstones = new JsonFile(join(config.dataDir, 'deleted.json'));
     validateConfig(config);
     if (config.modelControl !== undefined) this.gate = new ScriptModelGate(config.modelControl, () => ctx.get('shell'), join(config.dataDir, 'model-loaded-here'));
     else if (config.desktopModel !== undefined) this.gate = new DesktopModelGate(config.desktopModel);
+    this.restarts = config.restarts === undefined ? undefined
+      : new Restarts(ctx, config.restarts, { folder: join(config.dataDir, 'restarts'), open: session => this.openSession(session), ...restarting });
     const peer = config.peer;
     if (peer !== undefined && config.device === 'desktop') {
       this.client = new PeerClient(() => this.link?.baseUrl(), () => readToken(peer.tokenFile));
@@ -301,6 +337,7 @@ export class BridgeManager {
     const deleted = await readJson(this.tombstones.filePath);
     if (Array.isArray(deleted)) for (const id of deleted) if (typeof id === 'string') this.deleted.add(id);
     const restart = await this.takeRestart();
+    await this.restarts?.init();
     const listed = await this.readRegistry();
     for (const conversation of [...listed ?? [], ...this.config.conversations]) {
       if (this.conversations.has(conversation.id) || this.deleted.has(conversation.id)) continue;
@@ -309,6 +346,7 @@ export class BridgeManager {
     await this.purgeDeleted();
     // Without the list nobody knows which chats are gone.
     if (listed !== undefined) await this.removeOrphans();
+    this.restarts?.resume();
     this.disposers.push(
       this.ctx.on('session/event', (session, event) => {
         // The person may be using this harness too, for something else.
@@ -352,6 +390,7 @@ export class BridgeManager {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.restarts?.dispose();
     this.link?.stop();
     for (const dispose of this.disposers.splice(0)) await dispose();
     for (const waiter of [...this.activityWaiters]) waiter();
@@ -366,6 +405,10 @@ export class BridgeManager {
   // ---- conversations ----
 
   async createConversation(input: CreateConversationInput): Promise<ConversationConfig> {
+    if (input.with !== undefined) {
+      const known = [...this.conversations.values()].find(({ config }) => config.with === input.with);
+      if (known !== undefined) return known.config;
+    }
     const config: ConversationConfig = {
       id: randomUUID(),
       // The harness names main sessions this way, and tools that follow them, such as notifiers, look for it.
@@ -374,6 +417,7 @@ export class BridgeManager {
       title: input.title.trim() || 'New conversation',
       cwd: input.cwd ?? this.defaultCwd(),
       appCreated: true,
+      ...(input.with === undefined ? {} : { with: input.with }),
       createdAt: new Date().toISOString(),
     };
     await this.addConversation(config);
@@ -472,8 +516,10 @@ export class BridgeManager {
         requires_laptop: 1,
         status: 'active',
         // The desktop agent may also be working on something the person typed in the harness.
-        working: DEVICES.filter(device => router.openTurns(device).length > 0 || (device === this.config.device && binding.running)),
-        needs_you: this.pendingApprovals(config.id).length > 0 || this.questions.has(config.id),
+        working: config.with !== undefined ? (this.guestWorks(config.id) ? [config.with] : [])
+          : DEVICES.filter(device => router.openTurns(device).length > 0 || (device === this.config.device && binding.running)),
+        with: config.with ?? null,
+        needs_you: this.pendingApprovals(config.id).length > 0 || this.questions.has(config.id) || waitsForPerson(messages),
         // A chat of a test or script, see CreateConversationInput.
         quiet: !config.sessionId.startsWith('session-'),
       };
@@ -511,6 +557,13 @@ export class BridgeManager {
     const managed = this.require(id);
     const known = input.id === undefined ? undefined : managed.router.message(input.id);
     if (known !== undefined) return known;
+    const { with: guest } = managed.config;
+    if (guest !== undefined) {
+      const message = managed.router.add({ ...input, conversationId: id, sender: 'human', rawText: input.text, audience: guest, channel: 'human' });
+      this.listen(managed, message);
+      this.touch();
+      return message;
+    }
     const parsed = parseAudience(input.text);
     const attached = input.dataBase64 !== undefined || input.files !== undefined;
     if (parsed.text.trim() === '' && !attached) {
@@ -543,6 +596,41 @@ export class BridgeManager {
     if (!targets.includes('desktop')) void this.flushDesktopContext(managed);
     this.touch();
     return message;
+  }
+
+  /** What a guest says or does in its chat with the person. */
+  async guestActs(id: string, { text = '', files = [], choices, replyTo, read = [], working }: GuestInput): Promise<BridgeMessage | undefined> {
+    const managed = this.require(id);
+    const { with: guest } = managed.config;
+    if (guest === undefined) throw new RequestError(409, 'this chat belongs to the agents');
+    this.guestSeenAt = Date.now();
+    managed.router.markRead(read);
+    let message: BridgeMessage | undefined;
+    if (text.trim() !== '' || files.length > 0) {
+      const messageId = randomUUID();
+      const kept = inside(join(this.filesFolder(id), `from-${guest}`), messageId);
+      const copies = files.length === 0 ? undefined : await keepCopies(files, kept);
+      message = managed.router.add({
+        id: messageId, conversationId: id, sender: guest, text: text.trim(), audience: 'human', channel: 'peer',
+        ...(replyTo === undefined ? {} : { replyTo }), ...(choices === undefined ? {} : { choices }),
+        ...(copies === undefined ? {} : { files: { ...copies, names: copies.items.map(item => item.name), kept } }),
+      });
+    }
+    if (working !== undefined) this.guestWorksIn = working ? id : undefined;
+    this.touch();
+    return message;
+  }
+
+  /** A guest looks at its chat. It counts as there for as long as it keeps doing that. */
+  guestSeen(): void {
+    const away = Date.now() - this.guestSeenAt > GUEST_AWAY_MS;
+    this.guestSeenAt = Date.now();
+    if (away) this.touch();
+  }
+
+  /** One that has left without a word is not at work any more. */
+  private guestWorks(id: string): boolean {
+    return this.guestWorksIn === id && Date.now() - this.guestSeenAt < GUEST_WORKS_MS;
   }
 
   /** Ask again for a turn that failed, expired, or was stopped. */
@@ -998,10 +1086,10 @@ export class BridgeManager {
    * device, which only keeps it as context for its own next turn, exactly as
    * it does with a message the person aimed at someone else.
    */
-  messageHuman(id: string, text: string): BridgeMessage {
+  messageHuman(id: string, text: string, needsYou = false): BridgeMessage {
     const { device } = this.config;
     const managed = this.require(id);
-    const message = managed.router.add({ conversationId: id, sender: device, text, audience: 'human', channel: 'peer' });
+    const message = managed.router.add({ conversationId: id, sender: device, text, audience: 'human', channel: 'peer', needsYou });
     managed.router.addPending(otherDevice(device), message);
     void this.attachOwnFiles(managed, message);
     this.touch();
@@ -1028,6 +1116,7 @@ export class BridgeManager {
         model: link.state === 'online' ? this.peerModel : { state: 'none' },
         working: link.state === 'online' && all.some(({ router }) => router.openTurns('laptop').some(turn => turn.state !== 'queued')),
       },
+      claude: { state: Date.now() - this.guestSeenAt < GUEST_AWAY_MS ? 'online' : 'away', working: all.some(({ config }) => this.guestWorks(config.id)) },
     };
   }
 
@@ -1194,6 +1283,18 @@ export class BridgeManager {
     return told;
   }
 
+  /** A very long message as the agent gets it: how it begins and ends, and where all of it is. */
+  private async readable({ config }: Managed, message: BridgeMessage): Promise<BridgeMessage> {
+    const { text } = message;
+    if (text.length <= MAX_PROMPT_CHARS) return message;
+    const folder = this.filesFolder(config.id);
+    const path = inside(folder, `long-message-${message.id.replaceAll(/[^\w-]/g, '').slice(0, 8)}.txt`);
+    await mkdir(folder, { recursive: true });
+    await writeFile(path, text);
+    const [start, end] = [text.slice(0, MAX_PROMPT_CHARS / 4), text.slice(-MAX_PROMPT_CHARS / 8)];
+    return { ...message, text: `${start}\n\n[... ${text.length - start.length - end.length} characters are left out here, because the message is too long to be read at once. All of it is in ${path}. Search it or read it in parts ...]\n\n${end}` };
+  }
+
   private async writeTranscript({ config, router }: Managed): Promise<FileEntry> {
     const path = join(this.filesFolder(config.id), TRANSCRIPT);
     const chat = router.history().map(({ createdAt, sender, audience, text, heard = '', files }) => [
@@ -1236,7 +1337,7 @@ export class BridgeManager {
       const turn = router.turn(message.id, device)!;
       managed.lastOrigin = { origin: turn.origin, notify: turn.notify };
       await binding.submit({
-        ...(instead ? { message, attempt: 'restart' } : { message: router.message(message.id) ?? message }),
+        ...(instead ? { message, attempt: 'restart' } : { message: await this.readable(managed, router.message(message.id) ?? message) }),
         context: told, selection, steer: message.sender === 'human' || turn.mode === 'steer',
       });
       router.acknowledge(device, context.map(item => item.id));
@@ -1362,6 +1463,18 @@ export class BridgeManager {
     }
     await rm(this.restartFile, { force: true });
     throw new Error(`the ${device} has not restarted. Something on it may have prevented that`);
+  }
+
+  /** The agent of any session here, opened the way the harness's own page does it if it is no chat's. */
+  private async openSession(session: SessionId): Promise<Agent> {
+    const managed = this.bySession(session);
+    if (managed !== undefined) return await managed.binding.reopen(await this.selectModel(managed), managed.router.openTurns(this.config.device).map(turn => turn.messageId));
+    const live = this.ctx.agents.get(session);
+    if (live !== undefined) return live;
+    const { lookups } = (this.ctx as unknown as { get(name: string): { readonly lookups?: { get(key: string): { resolve(id: string): Promise<unknown> } | undefined } } | undefined }).get('typert') ?? {};
+    const page = lookups?.get('agent');
+    if (page === undefined) throw new Error('the harness cannot open sessions yet');
+    return await page.resolve(session) as Agent;
   }
 
   private get restartFile(): string { return join(this.config.dataDir, 'restart.json'); }
@@ -1900,14 +2013,23 @@ export class BridgeManager {
       },
       onContinued: (turn, startedBy) => this.openFollowUp(managed, turn, startedBy),
       onSettled: settled => { this.onSettled(managed, settled); },
+      onRestarting: ids => {
+        for (const id of ids) {
+          const steps = router.turn(id, device)?.progress?.steps ?? 0;
+          router.updateTurn(id, device, { progress: { steps, tool: RESTART_TOOL, lastActivityAt: new Date().toISOString() }, detail: 'Restarting what it runs on. It goes on afterwards.' });
+        }
+        this.touch();
+      },
       isBridged: id => router.message(id) !== undefined,
+      isOpen: id => isOpen(router.turn(id, device)?.state ?? 'cancelled'),
       isStale: id => router.message(id) !== undefined && !isOpen(router.turn(id, device)?.state ?? 'cancelled'),
     });
     const managed: Managed = {
       config, router, store, binding, sentProjects: new Map(), chain: Promise.resolve(), unattendedTasks: 0, waiters: 0, lastOrigin: { origin: 'human', notify: false },
     };
     // Whatever was running here died with the previous process. Report it instead of silently rerunning it.
-    const open = router.openTurns(device).map(turn => turn.messageId);
+    // Unless its agent wanted the restart: then its session is told that it can go on, and with it what it was working on.
+    const open = this.restarts?.pending(config.sessionId) === true ? [] : router.openTurns(device).map(turn => turn.messageId);
     const back = restart !== undefined && open.includes(restart.task) ? router.message(restart.task) : undefined;
     this.finishLocalTurn(managed, open.filter(id => id !== back?.id), back !== undefined ? { state: 'completed' } : {
       state: 'interrupted', detail: `The ${device} harness restarted before finishing.`,
@@ -1988,6 +2110,7 @@ export class BridgeManager {
       ...(wire.data_base64 === undefined ? {} : { dataBase64: wire.data_base64 }),
       ...(wire.heard === undefined ? {} : { heard: wire.heard }),
       ...(wire.reply_to === undefined ? {} : { replyTo: wire.reply_to }),
+      ...(wire.needs_you === true ? { needsYou: true } : {}),
     };
   }
 
@@ -2068,6 +2191,12 @@ export class BridgeManager {
       if (Date.now() - mtimeMs > DELETED_KEPT_MS) await rm(path, { force: true });
     }
   }
+}
+
+/** Whether somebody has asked the person for something since they last wrote. */
+function waitsForPerson(messages: readonly BridgeMessage[]): boolean {
+  const since = messages.slice(messages.findLastIndex(({ sender }) => sender === 'human') + 1);
+  return since.some(({ sender, needsYou, choices }) => needsYou === true || (isGuest(sender) && choices !== undefined));
 }
 
 const ONLY_THE_OWNER = 'Only you can allow this, with Face ID or your password.';

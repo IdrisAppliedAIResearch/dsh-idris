@@ -2,8 +2,12 @@
 
 export const DEVICES = ['desktop', 'laptop'] as const;
 export type Device = (typeof DEVICES)[number];
+/** Somebody who takes part through the bridge's own address on the desktop instead of a harness: Claude, in a chat with the person alone. */
+export const GUESTS = ['claude'] as const;
+export type Guest = (typeof GUESTS)[number];
+export const isGuest = (value: unknown): value is Guest => (GUESTS as readonly unknown[]).includes(value);
 /** Who a message is for. `human` is an agent writing to the person: no device owes it an answer. */
-export type Audience = Device | 'both' | 'human';
+export type Audience = Device | 'both' | 'human' | Guest;
 export type MessageKind = 'text' | 'image' | 'audio' | 'status';
 export const MESSAGE_CHANNELS = ['human', 'peer', 'settlement', 'internal'] as const;
 export type MessageChannel = (typeof MESSAGE_CHANNELS)[number];
@@ -11,7 +15,7 @@ export interface BridgeMessage {
   readonly id: string;
   readonly sequence: number;
   readonly conversationId: string;
-  readonly sender: Device | 'human';
+  readonly sender: Device | 'human' | Guest;
   readonly kind: MessageKind;
   readonly text: string;
   readonly rawText: string;
@@ -24,10 +28,14 @@ export interface BridgeMessage {
   /** What a recording says, as far as the computer could hear it. */
   readonly heard?: string;
   readonly replyTo?: string;
-  readonly status?: 'approval_pending' | 'pending' | 'approved' | 'denied' | 'completed' | 'failed' | 'received' | 'delivered';
+  readonly status?: 'approval_pending' | 'pending' | 'approved' | 'denied' | 'completed' | 'failed' | 'received' | 'delivered' | 'read';
   readonly files?: SentFiles;
   /** Replies the person can tap, when the message is a question with fixed options. */
   readonly choices?: readonly string[];
+  /** In a chat with a guest: the address of the device the person wrote it on. Without one, a program on this computer did. */
+  readonly via?: string;
+  /** An agent cannot go on without the person, so this one also rings on their phone. */
+  readonly needsYou?: boolean;
 }
 
 /** Files that travel with a message: from the person, sent to the laptop, or handed over by an agent with its answer. */
@@ -53,6 +61,8 @@ export interface Attachment {
   readonly name: string;
   readonly size: number;
   readonly type: 'text' | 'markdown' | 'image' | 'pdf' | 'other';
+  /** What a phone does with it when it gets the file itself: it offers to add the appointment or the person. */
+  readonly opens?: 'calendar' | 'contact';
   /** Pixels of a picture, when its file says so, for a place of the right shape before it has loaded. */
   readonly width?: number;
   readonly height?: number;
@@ -80,6 +90,8 @@ export interface TurnProgress {
   readonly steps: number;
   readonly tool?: string;
   readonly lastActivityAt: string;
+  /** Its model does not answer: how often the harness has asked it since the last answer, and what came back. */
+  readonly retrying?: { readonly tries: number; readonly reason: string };
 }
 
 /** One device's obligation to answer one message. */
@@ -121,7 +133,7 @@ export interface RouterState {
 export interface MessageInput {
   readonly id?: string;
   readonly conversationId: string;
-  readonly sender: Device | 'human';
+  readonly sender: Device | 'human' | Guest;
   readonly text: string;
   readonly rawText?: string;
   readonly kind?: MessageKind;
@@ -136,6 +148,8 @@ export interface MessageInput {
   readonly files?: SentFiles;
   /** Replies the person can tap, when the message is a question with fixed options. */
   readonly choices?: readonly string[];
+  readonly via?: string;
+  readonly needsYou?: boolean;
 }
 
 export interface RouterOptions {
@@ -218,6 +232,8 @@ export class ConversationRouter {
       ...(input.status === undefined ? {} : { status: input.status }),
       ...(input.files === undefined ? {} : { files: input.files }),
       ...(input.choices === undefined || input.choices.length === 0 ? {} : { choices: input.choices }),
+      ...(input.via === undefined ? {} : { via: input.via }),
+      ...(input.needsYou === true ? { needsYou: true } : {}),
     };
     this.state.messages.push(message);
     this.commit();
@@ -302,6 +318,13 @@ export class ConversationRouter {
   hear(id: string, heard: string): void {
     const message = this.find(id);
     if (message !== undefined) this.updateMessage(message, { heard });
+  }
+
+  /** The guest of this chat has seen what the person wrote. */
+  markRead(ids: readonly string[]): boolean {
+    const unread = this.state.messages.filter(message => ids.includes(message.id) && message.sender === 'human' && message.status !== 'read');
+    for (const message of unread) this.updateMessage(message, { status: 'read' });
+    return unread.length > 0;
   }
 
   message(id: string): BridgeMessage | undefined {

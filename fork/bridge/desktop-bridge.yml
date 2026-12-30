@@ -10,6 +10,12 @@
         port: 4100
         allowedHosts: ["__DESKTOP_HOST__:8446", "__DESKTOP__:8446"]
         groupUiDir: __HOME__\agent-channel\group-ui
+        # The agents' tool restart_service: they restart DSH, OpenCode or their model, and go on by themselves afterwards.
+        # It needs the folder restart of desktop-controls. Without that, leave this part out, and the agents do not get the tool.
+        restarts:
+          program: __HOME__\llm-control\restart\restart.mjs
+          # computer: when an agent restarts this PC, DSH starts once afterwards. After your own restarts nothing starts.
+          services: [dsh, opencode, model, computer]
         # Whatever model is loaded answers. With none, a chat message to the desktop starts this one.
         desktopModel:
           runningUrl: http://127.0.0.1:8000/running

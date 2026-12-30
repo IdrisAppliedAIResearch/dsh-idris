@@ -75,6 +75,32 @@ describe('handing files to the laptop', () => {
     expect((await open(0)).status).toBe(404);
   });
 
+  it('lets a phone add an appointment or a contact, whichever computer made the file', async () => {
+    const contents = { 'dentist.ics': 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n', 'ann.vcf': '\ufeffBEGIN:VCARD\nVERSION:3.0\nEND:VCARD\n', 'about.txt': 'A file begins with BEGIN:VCALENDAR' };
+    const pair = await makePair();
+    const folder = join(pair.laptopConfig.dataDir, 'files', 'chat');
+    const write = (place: string): string[] => {
+      mkdirSync(place, { recursive: true });
+      return Object.entries(contents).map(([name, data]) => { writeFileSync(join(place, name), data); return join(place, name); });
+    };
+    await pair.startLaptop([() => textResponse(`Here: ${write(join(folder, 'out')).join(', ')}.`)]);
+    const desktop = await pair.startDesktop([textResponse('ok')]);
+    write(pair.root);
+    await desktop.tool('laptop_send', { message: 'Look.', files: Object.keys(contents) });
+    await until(() => desktop.manager.messages('chat').filter(message => message.files?.items?.length === 3).length === 2, 'files both ways');
+    for (const { id, files } of desktop.manager.messages('chat').filter(message => message.files !== undefined)) {
+      const shown = await Promise.all(files!.items!.map(async ({ name, type, opens }, index) => {
+        const { headers } = await fetch(`${desktop.base}/api/files/${id}/${index}`);
+        return [name.split('/').at(-1), type, opens, headers.get('content-type'), headers.get('content-disposition')?.split(';')[0]];
+      }));
+      expect(shown.sort()).toEqual([
+        ['about.txt', 'text', undefined, 'text/plain; charset=utf-8', 'inline'],
+        ['ann.vcf', 'text', 'contact', 'text/vcard; charset=utf-8', 'inline'],
+        ['dentist.ics', 'text', 'calendar', 'text/calendar; charset=utf-8', 'inline'],
+      ]);
+    }
+  });
+
   it('accepts one of two tasks handed over in the same instant, and keeps nothing of the other', async () => {
     const pair = await makePair();
     const desktop = await pair.startDesktop();

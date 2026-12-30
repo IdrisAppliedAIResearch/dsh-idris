@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { MESSAGE_CHANNELS, TURN_STATES, type BridgeMessage, type RouterState, type TurnRecord } from './router.ts';
+import { isGuest, MESSAGE_CHANNELS, TURN_STATES, type BridgeMessage, type RouterState, type TurnRecord } from './router.ts';
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -13,12 +13,12 @@ function isMessage(value: unknown): value is BridgeMessage {
   return typeof value.id === 'string'
     && typeof value.sequence === 'number' && Number.isSafeInteger(value.sequence)
     && typeof value.conversationId === 'string'
-    && (value.sender === 'human' || isDevice(value.sender))
+    && (value.sender === 'human' || isDevice(value.sender) || isGuest(value.sender))
     && typeof value.kind === 'string'
     && typeof value.text === 'string'
     && typeof value.rawText === 'string'
     && typeof value.createdAt === 'string'
-    && (value.audience === 'both' || value.audience === 'human' || isDevice(value.audience))
+    && (value.audience === 'both' || value.audience === 'human' || isDevice(value.audience) || isGuest(value.audience))
     && (value.channel === undefined
       || (typeof value.channel === 'string' && (MESSAGE_CHANNELS as readonly string[]).includes(value.channel)));
 }

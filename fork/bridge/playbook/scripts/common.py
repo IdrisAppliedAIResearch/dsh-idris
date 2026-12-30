@@ -82,6 +82,11 @@ def run_file(path, *arguments, timeout=900):
         process.kill()
 
 
+def source():
+    """Where a test server takes the model's settings from: its Strata profile, or the scheduled task of a llama-server."""
+    return ['-Profile', MODEL['profile'], '-Strata', MODEL['strata']] if MODEL.get('profile') else ['-Task', MODEL['task']]
+
+
 @contextlib.contextmanager
 def reserved(note):
     """Have the laptop alone. The test bench waits while runs/hold exists, and this waits while runs/busy does."""

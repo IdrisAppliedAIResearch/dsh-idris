@@ -18,7 +18,7 @@ Everything was done and measured on 27 and 28 December 2026, on Windows 11 and a
  phone, browser ──Tailscale──▶ DESKTOP                                LAPTOP
                                DSH :3081                              DSH, on the phone at :8445
                                └ chat plugin :4100 ───SSH tunnel────▶ └ the same plugin :4101
-                                 └ chat app :8446/group/                └ model server :8081 or :8080
+                                 └ chat app :8446/group/                └ llama-swap :8000, one model at a time
                                phone page :4098 ─────────SSH────────▶ phone-services.ps1: model, sleep,
                                                                       DSH and OpenCode :8443
 ```
@@ -27,7 +27,7 @@ Everything was done and measured on 27 and 28 December 2026, on Windows 11 and a
 | --- | --- | --- |
 | Chat plugin and chat app | The desktop's DSH | With it |
 | The laptop's DSH, with its end of the chat: task `PhoneDsh`, or `PhoneDshDesktop` when somebody is signed in | The desktop, over SSH, when a chat needs it (`bridge-up.ps1`), or the human on the phone page | After 30 minutes without work if a chat has started it, or on the phone page |
-| Its model: task `MuseStrata` or `Qwen4Strata` | A chat if none is loaded, or the phone page | With DSH, if a chat loaded it |
+| Its models: llama-swap, started by `bin\switch-local-model.ps1` | A chat if none is loaded, or the phone page | With DSH, if a chat loaded it, or the phone page |
 | OpenCode on the laptop: task `PhoneOpenCode` | The phone page | The phone page |
 
 None of these tasks has a trigger. After a restart it is an ordinary laptop that answers SSH.
@@ -121,11 +121,12 @@ Staying awake: Windows sends a laptop that was woken with nobody at it back to s
 
 ### Step 4: the model
 
-1. Put the server and the model on the laptop, and make a task that runs `powershell … -Command "& '<server>' <options>"`. The scripts read the model's settings from that line. Both tasks existed here.
+1. Put the engine and the model on the laptop, and keep the model's settings in one place, from which the scripts read them: a Strata profile, or with a llama-server a task that runs `powershell … -Command "& '<server>' <options>"`. Here there are two profiles.
 2. `python scripts/context.py find 163840 245760` finds the largest context that stays on the GPU. It was 218,112.
-3. Write it everywhere it is needed, always the same number: `laptop\install-laptop-tasks.ps1`, and in `~\llm-control` `laptop\phone-dsh.patch.yml`, `laptop\phone-opencode.json` and `LAPTOP_CONTEXT` in `phone-metrics.py`. Look for profiles that the human starts by hand, too.
-4. For pictures, get the model's image tower (an `mmproj` file) and try it: `python scripts/pictures.py --add "--mmproj <file>"`, with `--no-mmproj-offload` if the GPU has no room. Then enter it in `$added` in `install-laptop-tasks.ps1`, and `input: [text, image]` in the model lists.
-5. One script must switch models. It existed here: `bin\switch-local-model.ps1 muse | qwen4 | off`. It stops every model, waits until the GPU is free, starts the task, waits for `/health`, and ends with an error if any of that fails.
+3. Write it everywhere it is needed, always the same number: the model's run config (`~\llm-control\laptop\strata`) or task, and in `~\llm-control` `laptop\phone-dsh.patch.yml`, `laptop\phone-opencode.json` and `LAPTOP_CONTEXT` in `phone-metrics.py`. Look for profiles that the human starts by hand, too.
+4. For pictures, get the model's image tower (an `mmproj` file) and try it: `python scripts/pictures.py --add "--mmproj <file>"`, with `--no-mmproj-offload` if the GPU has no room. Then enter it in the profile or task, and `input: [text, image]` in the model lists.
+5. All models get one address: llama-swap (`winget install mostlygeek.llama-swap` on the laptop) with `~\llm-control\laptop\llama-swap.yaml`. It loads the model that a request names, and the other one makes room.
+6. One script loads a model or none: `..\laptop\switch-local-model.ps1 muse | qwen4 | off`. It starts llama-swap outside of whoever asked for it, waits until the model is ready, and ends with an error if that fails. "off" unloads the model; llama-swap itself stays as long as DSH or OpenCode runs there, so that a model can be chosen in them.
 
 - **Check:** `python scripts/context.py now` shows the speed from the search. `/props` and `/apply-template` of the model server show the thinking level and sampling as they were.
 - **Can go wrong:** see *Speed and model* in the pitfalls.
@@ -202,7 +203,7 @@ Begin with `context.py now`, which changes nothing.
 
 | What | Command | Good looks like this |
 | --- | --- | --- |
-| Everything at once, after every update | `check_all.py` | A minute later: `Everything works.` It opens all pages on both devices, tries the ports that must be closed, asks the lock, and has both agents answer. |
+| Everything at once, after every update | `check_all.py` | A minute later: `Everything works.` It opens all pages on both devices, tries the ports that must be closed, asks the lock, looks for sessions that DSH hides from its list by mistake, and has both agents answer. |
 | The plugin | Commands in [HARNESS-BRIDGE.md](../HARNESS-BRIDGE.md) | All tests pass. `STRESS_COUNT=40` adds 280 rounds of random use with outages, stops and restarts, and found three rare bugs. The types fit the source and the installed DSH. |
 | Speed | `context.py now` | Reads 1,300 to 1,400 tokens/s and writes 33 to 35. The number outside the GPU does not grow while reading. |
 | Pictures | `pictures.py` | True descriptions. 18 to 30 s each with the tower in normal memory, 2 s on the GPU. Text is as fast afterwards. |
@@ -317,7 +318,10 @@ All of these happened.
 | Deleting a conversation in DSH fails with "still being written by another process", although it is idle | DSH opens a conversation on its first use, throws the handle away, and so can never close it again (`agent.ts` of its session controller, three places) | It goes after a restart of DSH. Chats are not affected: the plugin keeps its handles and closes them |
 | The laptop's agent restarts the laptop, promises to go on afterwards, and nothing happens | Nothing starts at boot there, and its task counts as done | Its tool `restart_laptop` leaves the task open and a note in `harness-data\restart.json`. The desktop starts it again, and it goes on with the note. Measured: 3 min 9 s from the order to the answer |
 | The agent updates Node on its own device, stops in the middle, and Node is gone. The chat cannot start it again: "DSH did not start on the laptop" | The installer ends every program that uses Node, also DSH. As a child of the agent it then ends itself, after it has removed the old version | The laptop's `winget` starts installers outside the agent. If it has happened: run the installer from `C:\agent-tools\tmp\WinGet` over SSH (`msiexec /i ... /qn`); the agent then starts by itself |
-| After an update of the NVIDIA driver the agent never answers again, although the model server says `ok` | The driver has taken the GPU away from the running server. It accepts requests and computes nothing: 0 MiB, 0 % in `nvidia-smi`, and `/slots` never changes | The plugin watches `/slots` while an agent waits, and starts such a model again |
+| The model has just been called healthy, and a second later it is gone | It was started over SSH, by the phone page or a script. Windows ends everything a remote connection has started when that closes | Start it through WMI (`Invoke-CimMethod Win32_Process -MethodName Create`), as `switch-local-model.ps1` does |
+| An agent stops the model or the DSH it runs on, "to restart it", and nothing more happens | Its turn needs one more answer of that model. Of ten tries on one evening nine ended like this, also with a script outside of the agent, because that stopped the model within seconds | Restart with a tool that ends the turn first and then writes to the agent. For work in between: `restart-watchdog.ps1` of the skill `software-update` |
+| A script waits for `/health`, reports success, and the agent gets 404 | The old server was still there and said `ok` for itself | Compare the name in `/v1/models` |
+| After an update of the NVIDIA driver the agent never answers again, although the model server says `ok` | The driver has taken the GPU away from the running server. It accepts requests and computes nothing: 0 MiB, 0 % in `nvidia-smi`, and `/slots` never changes | The plugin watches `/slots` while an agent waits, and starts such a model again. That needs a server that says there how far it is, such as llama-server. Strata does not: restart the model by hand |
 | The model is back after 40 s, but the task has failed with `503: Loading model` | DSH repeats a request five times within 15 s, and then the task ends | `retryPolicy` of the laptop's model routes in `phone-dsh.patch.yml`: up to three minutes |
 | An installer without a window hangs for half an hour | It waits for a window that nobody can see | The laptop's `winget` watches how much its installer works, and stops one that has done nothing for six minutes |
 | After an update, the desktop's model fails with `upstream command exited prematurely`, and every new start is refused with "Another action is still running" | An agent had started the model from its own script. Started that way, it cannot write to any temp folder (why is not known) and ends at once. Desktop Controls went on waiting for it, up to 15 minutes | `llm-control\ask-controls.ps1 start <model>` has Desktop Controls start it. A start whose service has gone now ends at once |
@@ -328,6 +332,7 @@ All of these happened.
 | --- | --- | --- |
 | Going back installs the wrong version | Two deployments ran at once and shared the folder for the way back | One agent deploys |
 | The phone rings all night | Chats that a test starts in the app, and every restart of DSH through Desktop Controls, notify like real ones | `"quiet": true` in both requests: such a chat gets a name that the notifier does not follow, and a restart reports only failures. After the first run, look into the notifier's log. |
+| The phone gets results of three weeks ago | The list of what had been told already held 1,000 entries, and starts and stops of models filled it up | Nothing older than a day is told, and such jobs are counted on their own |
 | The new version behaves like the old one | The bundle is made from what `tsc` wrote, and `tsc` had only checked | Build in the order of `HARNESS-BRIDGE.md`, then search the installed file on both devices for a new sentence |
 | Many scenarios fail in the same second | DSH was restarted under them | Take `runs\hold` first |
 | A run stops and waits for a person | Its task needed a deletion, and that asks | The bench allows what touches only its own test folders. It reads the command for that, so try such a check with nasty commands first: at the beginning, a test folder's name in a comment was enough |
@@ -368,7 +373,7 @@ What assumes exactly one desktop and one laptop:
 | Chat app `src/lib` | `types.ts`, `devices.ts`, `format.ts`, `normalize.ts` |
 | Chat app, elsewhere | `App.tsx`; in `components`: `ChatMenu`, `Avatar`, `MessageHistory`, `ApprovalBubble`, `ConversationSidebar`, `LoginScreen` |
 | Phone page | `phone-laptop.py` (addresses and commands at the top), `phone-control.py` (`/api/laptop-action`, `laptop=1`), `phone-control.html` and `.js`, `phone-metrics.py` (`laptop_*` tables, `LAPTOP_CONTEXT`), `laptop\phone-read.js` (ports) |
-| Copying and testing | `sync-laptop.py`, `deploy-laptop.ps1`, `deploy_bridge.py`, `agent-tools\deploy.py`, `install-laptop-tasks.ps1` (task names, user), `bench.py` |
+| Copying and testing | `sync-laptop.py`, `deploy-laptop.ps1`, `deploy_bridge.py`, `agent-tools\deploy.py`, `llama-swap.yaml` and `switch-local-model.ps1` (profiles, ports and names of the models), `bench.py` |
 
 The plugin is in `packages/experimental/conversation-bridge`. To find every place: `grep -rnE "laptop|desktop" src`.
 
@@ -391,7 +396,7 @@ Every step passes the unit tests and one short bench run before the next.
 | The chat as a whole | An entry in `~\.dsh\profiles\web\cordis.patch.yml`; its history in `..\harness-data` | `~\chat-files` | Take out the entry and restart DSH |
 | The laptop's end of the chat | `..\laptop` | `~\bin`, `~\__LAPTOP_DATA__` | Delete `~\.dsh\chat-agent.patch.yml` and restart its DSH: then that is an ordinary DSH again |
 | Its programs | `..\laptop\agent-tools` | `C:\agent-tools` | Take the rows that name the folder out of `chat-agent.patch.yml`, deploy, delete the folder |
-| Model settings | `..\laptop\install-laptop-tasks.ps1` | Tasks `MuseStrata`, `Qwen4Strata` | Change `$museContext` or `$added`, then `deploy_bridge.py laptop --tasks` |
+| Models | `~\llm-control\laptop\llama-swap.yaml` and `serve-swap.ps1`; `..\laptop\switch-local-model.ps1` | The same in `~\llm-control` and `~\bin`; Strata profiles `laptop-muse-strata` and `laptop-qwen4-strata`, their launch settings in `%LOCALAPPDATA%\Strata\launch` | `strata profile history <name>` and `strata profile rollback <name>` |
 | Phone page | `~\llm-control`, its laptop part in `laptop` | `~\llm-control`, tasks `PhoneDsh`, `PhoneDshDesktop`, `PhoneOpenCode` | Unregister the tasks; delete the files that `deploy-laptop.ps1` lists |
 | Copied DSH | `sync-laptop.py` | `AppData\Roaming\npm\node_modules` | The laptop's earlier DSH was kept there as `dsh-before-<date>` |
 | Tasks that started by themselves | The saved XML files | | `Register-ScheduledTask <name> -Xml (Get-Content <name>.xml -Raw) -Force` |

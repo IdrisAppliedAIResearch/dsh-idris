@@ -4,7 +4,9 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type {} from '@deepseek-ai/dsh-system-prompt';
 import { defineTool, type GenericCallView, type InferValue, type ToolCallKind, type ToolDefinition, type ValueSchemaSpec } from '@deepseek-ai/dsh-tools';
+import { SUMMING_UP } from './harness.ts';
 import { describeReports, type BridgeManager } from './manager.ts';
+import { RESTART_TOOL, type Restarts } from './restart.ts';
 import { PREPARING_MODEL, type TurnRecord } from './router.ts';
 
 const MAX_WAIT_SECONDS = 3_600;
@@ -67,6 +69,9 @@ function caller(agent: Agent | undefined): Agent {
   return agent;
 }
 
+/** Agents have no clock. One that guessed the time ended a healthy script because it seemed late. */
+const clock = (): string => new Date().toLocaleTimeString('sv-SE');
+
 const age = (iso: string): string => {
   const seconds = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1_000));
   return seconds < 90 ? `${seconds}s` : `${Math.round(seconds / 60)}m`;
@@ -82,7 +87,9 @@ export function describeTurn(turn: TurnRecord): string {
       const progress = turn.progress;
       const running = `working for ${age(turn.startedAt ?? turn.queuedAt)}`;
       if (progress === undefined) return running;
-      const doing = progress.tool === undefined ? 'thinking or writing' : `running ${progress.tool}`;
+      const doing = progress.retrying !== undefined ? `waiting for its model, which has not answered ${progress.retrying.tries} times now (${progress.retrying.reason})`
+        : progress.tool === SUMMING_UP ? 'summing up its long session, which takes a few minutes and is normal'
+        : progress.tool === undefined ? 'thinking or writing' : `running ${progress.tool}`;
       return `${running}, step ${progress.steps}, ${doing}, last activity ${age(progress.lastActivityAt)} ago`;
     }
     default: return turn.state;
@@ -107,7 +114,7 @@ async function describeLaptop(manager: BridgeManager): Promise<string> {
  */
 export function registerTools(ctx: Context, manager: BridgeManager): void {
   const desktop = manager.device === 'desktop';
-  const tools = desktop ? desktopTools(manager) : laptopTools(manager);
+  const tools = [...desktop ? desktopTools(manager) : laptopTools(manager), ...manager.restarts === undefined ? [] : [restartServiceTool(manager.restarts)]];
   const installed = new Map<Agent, () => void>();
   const install = (agent: Agent): void => {
     if (installed.has(agent) || agent.session.header.origin === 'subagent') return;
@@ -218,9 +225,11 @@ function desktopTools(manager: BridgeManager): ToolDefinition[] {
             return { text: 'The human wrote to you, so the wait ended early. The laptop is still working and you will be woken with its result. Handle the new message first.' };
           case 'still_working': {
             const turn = manager.turns(id).find(item => item.device === 'laptop' && item.finishedAt === undefined);
+            const stuck = (turn?.progress?.retrying?.tries ?? 0) >= 4;
             return {
-              text: `Still working after ${seconds}s: ${turn === undefined ? 'unknown' : describeTurn(turn)}. Laptop: ${await describeLaptop(manager)}. `
-                + 'This is normal for long tasks. Do not resend. Wait again or end your turn; you will be woken with the result.',
+              text: `It is ${clock()}. Still working after ${seconds}s: ${turn === undefined ? 'unknown' : describeTurn(turn)}. Laptop: ${await describeLaptop(manager)}. `
+                + (stuck ? 'That is not normal: its model is gone or stands still, and waiting alone may not help. Look at the model on the laptop yourself, and tell the human if you cannot repair it.'
+                  : 'This is normal for long tasks. Do not resend. Wait again or end your turn; you will be woken with the result.'),
             };
           }
         }
@@ -255,7 +264,7 @@ function desktopTools(manager: BridgeManager): ToolDefinition[] {
         const last = manager.lastReport(id);
         return {
           text: [
-            `Laptop: ${await describeLaptop(manager)}`,
+            `Laptop: ${await describeLaptop(manager)} (now ${clock()})`,
             open.length === 0 ? 'Tasks in this chat: none running or queued' : `Tasks in this chat: ${open.map(describeTurn).join('; ')}`,
             last === undefined ? '' : `Latest result: ${last.outcome}${last.detail === undefined ? '' : ` (${last.detail})`}`,
           ].filter(Boolean).join('\n'),
@@ -286,6 +295,33 @@ function laptopTools(manager: BridgeManager): ToolDefinition[] {
   return [messageHumanTool(manager), ...(manager.canRestart ? [restartTool(manager)] : [])];
 }
 
+const SERVICE_NAMES = { dsh: 'DSH', opencode: 'OpenCode', model: 'the model', computer: 'this PC' } as const;
+
+/** Before this tool, agents wrote a script of their own every time, and stood still afterwards until the human said "continue". */
+function restartServiceTool(restarts: Restarts): ToolDefinition {
+  const { services } = restarts;
+  const what = services.map(service => ({ dsh: 'dsh: this harness, for example after a change of its settings or plugins', model: 'model: the local model that is loaded, which you think with', opencode: 'opencode: the OpenCode server', computer: 'computer: this whole PC, for example after updates of Windows or a driver; it takes a few minutes, and only when the human wants a restart or has agreed to one' })[service]).join('; ');
+  return defineTool({
+    name: RESTART_TOOL,
+    description: `Restart a service of this computer and go on with your task afterwards, in this same session. It ends your turn. The restart happens once your turn is over, from outside, and then you get a message here with the outcome and your note. ${what}. `
+      + 'This is the only way to restart what you run on: a stop command, `shutdown`, a script or a background job of your own cuts you off in the middle of a step, and nobody wakes you again. '
+      + 'Finish everything else first and check that the new settings are valid, because the call must be the last one of your turn. '
+      + 'With dsh or computer, everything in `$env:TEMP` is gone afterwards, and so are background jobs: first move files you still need into the workspace. Afterwards check whether the restart brought what you wanted.',
+    parameters: {
+      service: { type: 'string', enum: [...services], required: true, description: 'What to restart.' },
+      note: { type: 'string', required: true, description: 'For yourself, afterwards: why, what you have done, what to check, and what is left to do. Clear on its own.' },
+      ...services.includes('computer') ? { signed_in_ok: { type: 'boolean' as const, description: 'For computer: true only if the human has said that it may restart although they are signed in.' } } : {},
+      others_may_stop: { type: 'boolean', description: 'By itself, the restart waits until other sessions at work here are finished. True cuts them off: only if the human wants that.' },
+    },
+    output: textOutput,
+    presentCall: args => card(`Restart ${SERVICE_NAMES[args.service as keyof typeof SERVICE_NAMES] ?? args.service}, and go on afterwards`, 'execute', args.note),
+    execute: async (args, exec) => {
+      if (args.note.trim().length < 15) throw new Error('write a note that tells you afterwards what you wanted and what to do next');
+      return { text: await restarts.request(caller(exec.agent), args.service as Parameters<Restarts['request']>[1], args.note.trim(), { othersMayStop: args.others_may_stop === true, signedIn: (args as { readonly signed_in_ok?: boolean }).signed_in_ok === true }, () => { exec.concludeTurn(); }, exec.signal) };
+    },
+  });
+}
+
 /** An agent that restarts its own computer with a command never comes back by itself. */
 function restartTool(manager: BridgeManager): ToolDefinition {
   return defineTool({
@@ -313,6 +349,7 @@ function messageHumanTool(manager: BridgeManager): ToolDefinition {
     description: `Post a message to the human in the shared chat, which they often read on their phone. It never starts the ${other} agent. Use it for something worth knowing before you finish: a milestone, a problem, or a question that does not stop your work. When the human wrote in the chat, your final answer is posted there by itself: leave the ending to it, and do not repeat in it what you have already posted.`,
     parameters: {
       message: { type: 'string', required: true, description: 'Short and clear on its own. Markdown is rendered.' },
+      needs_you: { type: 'boolean', description: 'True only if the work stands still until the human does or decides something. It then also rings on their phone. Say exactly what they have to do.' },
     },
     output: jsonOutput({
       type: 'object', additionalProperties: false, properties: { posted: { type: 'boolean', required: true } },
@@ -320,7 +357,7 @@ function messageHumanTool(manager: BridgeManager): ToolDefinition {
     presentCall: args => card(`Message the human: ${headline(args.message)}`, 'other', args.message),
     execute: async (args, exec) => {
       if (args.message.trim() === '') throw new Error('the message is empty');
-      manager.messageHuman(await manager.conversationForAgent(caller(exec.agent)), args.message.trim());
+      manager.messageHuman(await manager.conversationForAgent(caller(exec.agent)), args.message.trim(), args.needs_you === true);
       return { posted: true };
     },
   });

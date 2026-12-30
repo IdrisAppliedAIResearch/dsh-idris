@@ -84,7 +84,8 @@ describe('laptop model', () => {
     const slot = (done: number, busy = true) => ({ id: 0, id_task: 7, is_processing: busy, n_prompt_tokens_processed: done, next_token: [{ n_decoded: 0 }] });
 
     let done = 0;
-    for (const quiet of [() => [slot(done += 2048)], () => [slot(5, false)], () => undefined]) {
+    // The last one is Strata's answer in the middle of good work: busy, and not a word on how far it is.
+    for (const quiet of [() => [slot(done += 2048)], () => [slot(5, false)], () => undefined, () => [{ id: 0, n_ctx: 218112, is_processing: true, n_prompt_tokens: 155 }]]) {
       slots = quiet;
       expect(await looks()).toEqual([false, false, false, false]);
     }
@@ -99,6 +100,11 @@ describe('laptop model', () => {
     expect(shell.commands.slice(0, 2).map(command => command.split("' '")[1])).toEqual(["off'", "muse'"]);
     // It still counts as the person's own, so nobody unloads it later.
     expect(existsSync(file)).toBe(false);
+    // Frozen again at once: another start would not help either, and the agent's text would have to be read from the beginning every time.
+    const { length } = shell.commands;
+    slots = () => [slot(4096)];
+    expect(await looks()).toEqual([false, false, false, false]);
+    expect(shell.commands).toHaveLength(length);
   });
 
   it('unloads only a model it loaded itself, and only while nothing else may be using it', async () => {

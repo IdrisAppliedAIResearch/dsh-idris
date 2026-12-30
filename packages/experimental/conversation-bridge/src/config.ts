@@ -1,6 +1,7 @@
 import { isAbsolute } from 'node:path';
 import z from '@deepseek-ai/schemastery';
-import type { Device } from './router.ts';
+import { RESTART_SERVICES, type RestartConfig } from './restart.ts';
+import type { Device, Guest } from './router.ts';
 
 export interface ConversationConfig {
   readonly id: string;
@@ -12,6 +13,8 @@ export interface ConversationConfig {
   readonly cwd: string;
   /** The chat app created the desktop session, so deleting the chat also puts that session away. */
   readonly appCreated?: boolean;
+  /** The person's chat with a guest alone. No harness takes part, and nothing said here reaches an agent. */
+  readonly with?: Guest;
   readonly createdAt?: string;
   readonly provider?: string;
   readonly model?: string;
@@ -134,6 +137,8 @@ export interface Config {
   readonly restartScript?: string;
   /** So long the restart may take to begin, for tests. */
   readonly restartTimeoutMs?: number;
+  /** With it, every agent of this harness can restart what it runs on, and goes on afterwards. */
+  readonly restarts?: RestartConfig;
   /** Agent preset for the chats' sessions on this device, if not the harness's default. */
   readonly preset?: string;
   readonly peer?: PeerConfig;
@@ -194,6 +199,7 @@ export const Config: z<Config> = z.object({
   idle: z.object({ minutes: positive(), stopScript: text(), keepModelWhile: z.array(text()).default([]), onlyWhile: optional(text()) }).default(absent),
   restartScript: optional(text()),
   restartTimeoutMs: optional(positive()),
+  restarts: z.object({ program: text(), services: z.array(z.union([...RESTART_SERVICES])).default(['dsh', 'opencode', 'model']) }).default(absent),
   preset: optional(text()),
   peer: z.object({
     baseUrl: optional(text()),
@@ -237,7 +243,7 @@ export function validateConfig(config: Config): void {
   }
   const { peer, modelControl: control, desktopModel } = config;
   for (const path of [
-    config.dataDir, config.defaultCwd, config.receivedFilesDir, config.groupUiDir, control?.scriptPath, config.idle?.stopScript, config.restartScript, config.idle?.onlyWhile, config.serve?.command, config.serve?.signInFile,
+    config.dataDir, config.defaultCwd, config.receivedFilesDir, config.groupUiDir, control?.scriptPath, config.idle?.stopScript, config.restartScript, config.restarts?.program, config.idle?.onlyWhile, config.serve?.command, config.serve?.signInFile,
     peer?.tokenFile, peer?.ssh?.command, peer?.ssh?.keyFile, peer?.ssh?.knownHostsFile,
     config.auth?.tokenFile, config.auth?.noAuthFile,
   ]) {
