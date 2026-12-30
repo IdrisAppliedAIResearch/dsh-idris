@@ -19,7 +19,7 @@ import { buildForkSeed } from '@deepseek-ai/dsh-session/fork'
 import { SessionLogOffset, SessionSeq } from '@deepseek-ai/dsh-session'
 import type { SessionEvent, SessionHeader, SessionId, UserMessage } from '@deepseek-ai/dsh-session'
 import { SessionQueryError, type SessionObservation } from '@deepseek-ai/dsh-session-query'
-import { SessionAlreadyOwnedError } from '@deepseek-ai/dsh-session-persistence'
+import { SessionAlreadyOwnedError, SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
 import { SessionTitleInvalidError } from '@deepseek-ai/dsh-session-title'
 import { estimateMessage } from '@deepseek-ai/dsh-token-meter/estimate'
 import { assertNever } from '@deepseek-ai/dsh-util-values'
@@ -227,7 +227,8 @@ export class SessionCommandController {
    * Delete one stored Session: its log and all of its generations are removed
    * from persistence. While the session still has running work the call
    * refuses as `session/delete-busy` naming that work; `stopActivity` asks
-   * the Host to stop it first, mirroring the archive-stop waterfall. The
+   * the Host to stop it first, mirroring the archive-stop waterfall. An open
+   * idle Session is closed first, and opened again if the deletion fails. The
    * registry's archive and pin bookkeeping for the id is dropped in the same
    * pass, and `api-session/removed` lets every open Client drop the row.
    * @param request - Session identity and optional stop choice.
@@ -260,8 +261,22 @@ export class SessionCommandController {
       }
     }
     try {
-      await persistence.delete(sessionId)
+      await this.agents.deleteClosed(sessionId, request.stopActivity === true, async () => {
+        try {
+          // Taking the write lock proves that no other process has the Session
+          // open. Any other failure to open it, such as a damaged log, is no
+          // reason to keep it.
+          await persistence.open(sessionId, 'write').then(writer => writer.close(), (error: unknown) => {
+            if (error instanceof SessionAlreadyOwnedError) throw error
+          })
+          await persistence.delete(sessionId)
+        } catch (error: unknown) {
+          // A Session that never stored anything is gone once it is closed.
+          if (!(error instanceof SessionPersistenceNotFoundError)) throw error
+        }
+      })
     } catch (error) {
+      if (error instanceof RemoteError) throw error
       if (error instanceof SessionAlreadyOwnedError) {
         // A foreign process still writes the session: its stop did not
         // release the lock yet, or another deployment owns it.
@@ -361,7 +376,7 @@ export class SessionCommandController {
     const composition = await this.agents.composeAgent(this.agents.presetForObservation(source))
     try {
       const { provider, model } = this.ctx.agentDefaultModel.currentSelection()
-      await this.ctx.agents.create({
+      this.agents.own(await this.ctx.agents.create({
         sessionId: childId,
         seed,
         inheritedEventCount: SessionLogOffset(boundary + 1),
@@ -375,7 +390,7 @@ export class SessionCommandController {
         },
         agentOptions: { provider, model },
         setup: composition.setup,
-      })
+      }))
     } catch (error) {
       throw new RemoteError(
         'gateway/internal',

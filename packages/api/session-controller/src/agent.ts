@@ -5,7 +5,7 @@ import { mkdir } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import type {
-  Agent, AgentOptions, AgentSetup, ModelSelection as AgentModelSelection, ModelSelectionRef,
+  Agent, AgentHandle, AgentOptions, AgentSetup, ModelSelection as AgentModelSelection, ModelSelectionRef,
 } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
@@ -170,6 +170,10 @@ export async function inspectApiSession(
 export class ApiSessionAgentController {
   private readonly resumes = new Map<SessionId, Promise<Agent>>()
   private readonly claims = new Map<SessionId, Promise<void>>()
+  /** Close capability of every Agent opened here. Weak: an Agent disposed by anyone takes its entry along. */
+  private readonly handles = new WeakMap<Agent, AgentHandle>()
+  /** Sessions being deleted. Opening one waits until its deletion has settled. */
+  private readonly deletions = new Map<SessionId, Promise<void>>()
   private readonly selections = new WeakMap<Agent, InstalledSelection>()
   private readonly imageAdmissionChains = new WeakMap<Agent, Promise<void>>()
 
@@ -279,6 +283,77 @@ export class ApiSessionAgentController {
     const named = request.sessionId
     if (named === undefined) return this.created(await this.createMinted(request.cwd, await this.composeAgent(request.agentPreset)))
     return this.inOrder(named, async () => this.created(await this.claim(named, request)))
+  }
+
+  /**
+   * Keep the close capability of one Agent opened for an ordinary Session.
+   * @param handle - handle returned by the Agent registry.
+   * @returns the handle's Agent.
+   */
+  own(handle: AgentHandle): Agent {
+    this.handles.set(handle.agent, handle)
+    return handle.agent
+  }
+
+  /**
+   * Whether a Session is closed only because its deletion is under way.
+   * @param sessionId - Session identity.
+   * @returns true until that deletion has succeeded or failed.
+   */
+  isDeleting(sessionId: SessionId): boolean {
+    return this.deletions.has(sessionId)
+  }
+
+  /**
+   * Close the Session's idle Agent (last state flushed, writer released), then
+   * remove its storage. Nothing here can open the Session in between, and a
+   * failed removal opens a Session again that was open before.
+   * @param sessionId - Session identity.
+   * @param stopActivity - whether a running turn is stopped instead of refused.
+   * @param remove - removes the closed Session's storage.
+   * @throws RemoteError `session/delete-busy` while a turn runs, or when another owner in this process opened the Agent.
+   */
+  async deleteClosed(sessionId: SessionId, stopActivity: boolean, remove: () => Promise<void>): Promise<void> {
+    return this.inOrder(sessionId, async () => {
+      const deletion = Promise.withResolvers<void>()
+      this.deletions.set(sessionId, deletion.promise)
+      const settle = (): void => {
+        this.deletions.delete(sessionId)
+        deletion.resolve()
+      }
+      let closed = false
+      try {
+        await this.resumes.get(sessionId)?.catch(() => undefined)
+        const agent = this.ctx.agents.get(sessionId)
+        if (agent !== undefined) {
+          // Checked in the same step as the disposal, so no turn can start in between.
+          if (agent.status === 'running' && !stopActivity) {
+            throw new RemoteError('session/delete-busy', `session "${sessionId}" still has running work`, {
+              sessionId, activity: [{ kind: 'turn' }],
+            })
+          }
+          const handle = this.handles.get(agent)
+          if (handle === undefined) {
+            throw new RemoteError('session/delete-busy', `session "${sessionId}" is held open by another part of this DSH`, {
+              sessionId, activity: [],
+            })
+          }
+          closed = true
+          await handle.dispose()
+        }
+        await remove()
+        settle()
+      } catch (error: unknown) {
+        settle()
+        if (closed) {
+          const reopened = await this.resolve(sessionId)
+          if ('error' in reopened) {
+            this.ctx.logger.warn(`session-controller: session "${sessionId}" was not deleted and did not open again: ${reopened.error.message}`)
+          }
+        }
+        throw error
+      }
+    })
   }
 
   /**
@@ -408,7 +483,10 @@ export class ApiSessionAgentController {
   }
 
   private async resume(sessionId: SessionId, supplied?: SessionObservation): Promise<Agent> {
-    if (supplied !== undefined) return this.resumeObserved(sessionId, supplied)
+    const deletion = this.deletions.get(sessionId)
+    // An observation from before the deletion proves nothing about what is left.
+    if (deletion !== undefined) await deletion
+    else if (supplied !== undefined) return this.resumeObserved(sessionId, supplied)
     try {
       using observation = await this.ctx.sessionQuery.observeSession(sessionId)
       return await this.resumeObserved(sessionId, observation)
@@ -437,11 +515,11 @@ export class ApiSessionAgentController {
     if (published !== undefined && hasApiSessionSubagentOwner(this.ctx, published, live)) {
       throw new ApiSessionSubagentOwnership(sessionId)
     }
-    return (await this.ctx.agents.resume({
+    return this.own(await this.ctx.agents.resume({
       resumeSessionId: sessionId,
       agentOptions: this.agentOptions(),
       setup: composition.setup,
-    })).agent
+    }))
   }
 
   private async inOrder<Value>(sessionId: SessionId, operation: () => Promise<Value>): Promise<Value> {
@@ -491,11 +569,11 @@ export class ApiSessionAgentController {
     if (!reusable) return this.createMinted(request.cwd, composition)
     this.assertPresetApplicable(sessionId, request.agentPreset)
     try {
-      return (await this.ctx.agents.resume({
+      return this.own(await this.ctx.agents.resume({
         resumeSessionId: sessionId,
         agentOptions: this.agentOptions(),
         setup: this.reuseSetup(composition),
-      })).agent
+      }))
     } catch (error: unknown) {
       if (error instanceof ApiSessionStartedSinceObserved) return this.createMinted(request.cwd, composition)
       if (!(error instanceof Error) || error.name !== 'SessionAlreadyOwnedError') throw error
@@ -566,7 +644,7 @@ export class ApiSessionAgentController {
     } catch (error: unknown) {
       throw new Error(`failed to ensure project directory "${cwd}": ${String(error)}`, { cause: error })
     }
-    return (await this.ctx.agents.create({
+    return this.own(await this.ctx.agents.create({
       sessionId,
       agentOptions: this.agentOptions(),
       meta: {
@@ -574,7 +652,7 @@ export class ApiSessionAgentController {
         ...(composition.agentPreset === undefined ? {} : { agentPreset: composition.agentPreset }),
       },
       setup: composition.setup,
-    })).agent
+    }))
   }
 
   private agentOptions(): AgentOptions {
