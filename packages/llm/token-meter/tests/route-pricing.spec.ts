@@ -123,6 +123,22 @@ function appendSuccessfulCall(session: Session, value: EpochHeader, usage?: Toke
 }
 
 describe('request projection pricing', () => {
+  // One `undefined` in this state is enough: the checkpoint cache refuses the whole session, and the list hides it after a restart.
+  it('keeps a state that the checkpoint cache can save, after every single event', async () => {
+    const { ctx, session } = await harness(() => fixedPricing)
+    const saved = () => ctx.sessionProjections.checkpoint(session).contextPressure
+    const steps: Array<() => unknown> = [
+      () => session.append('user/message', imageMessage('photo'), { surfaceOp: 'append' }),
+      () => { appendSuccessfulCall(session, header('vision'), { inputTokens: 50, outputTokens: 5 } as TokenUsage) },
+      () => session.append('user/message', createUserMessage({ content: [{ type: 'text', text: 'and now?' }], source: { kind: 'user' } }), { surfaceOp: 'append' }),
+      () => session.append('request/header', { header: header('other'), reason: 'initial' }),
+    ]
+    for (const step of steps) {
+      step()
+      expect(saved()).toStrictEqual(JSON.parse(JSON.stringify(saved())))
+    }
+  })
+
   it('prices file blocks as the exact handle text dispatched to the provider', async () => {
     const { meter, session } = await harness(() => undefined)
     const ref = fileRef('archive.zip')
