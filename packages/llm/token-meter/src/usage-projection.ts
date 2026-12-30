@@ -511,9 +511,9 @@ export function createContextPressureProjectionDefinition(
         routeNext = { ...routeNext, routeClaim: undefined }
       }
       if (routeNext === state && heuristicNext === baseState) return state
-      if (routeNext === state) return withRouteFields(heuristicNext, state)
-      if (heuristicNext === baseState) return routeNext
-      return withRouteFields(heuristicNext, routeNext)
+      if (routeNext === state) return plainState(withRouteFields(heuristicNext, state))
+      if (heuristicNext === baseState) return plainState(routeNext)
+      return plainState(withRouteFields(heuristicNext, routeNext))
     },
     wire: {
       viewSchema: routePressureSchema,
@@ -530,6 +530,14 @@ export function createContextPressureProjectionDefinition(
       }),
     },
   } satisfies ProjectionDefinition<'contextPressure', RouteContextPressureState>
+}
+
+/**
+ * The state without the fields that hold nothing. The checkpoint cache takes plain JSON only: one `undefined` in it and the
+ * whole session is not saved any more, so after a restart the session list takes it for empty and hides it.
+ */
+function plainState(state: RouteContextPressureState): RouteContextPressureState {
+  return Object.fromEntries(Object.entries(state).filter(([, value]) => value !== undefined)) as unknown as RouteContextPressureState
 }
 
 export const routeContextPressureProjectionDefinition = createContextPressureProjectionDefinition()
