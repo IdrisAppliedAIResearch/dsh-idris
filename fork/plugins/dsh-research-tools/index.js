@@ -17,8 +17,8 @@
 //                                       broker, like the OpenCode service)
 //
 // The five tools wrap the shared engine in llm-control\research\core.mjs
-// (local Chrome/DuckDuckGo first, shared queue/cache/access-block memory,
-// optional Exa fallback, Workday handling).
+// (three search sources one after the other, shared queue/cache/access-block memory,
+// Workday handling).
 // All tool results return the engine's JSON result object (status, source,
 // evidence, exact access/error category) as a string, mirroring OpenCode.
 //
@@ -69,7 +69,7 @@ const WEB_REDIRECTS = {
 const TOOLS = [
 	{
 		id: "research_search",
-		description: "Search using on-demand local Chrome/DuckDuckGo first, with a shared queue/cache across workers. Asks Exa when that fails, if this fallback is switched on, and stops when the credits there are used up. Results are leads, not verified current facts. Blocks by a site are not bypassed.",
+		description: "Search the web. Asks Keenable, then Mwmbl, then Exa: the first one with results answers. Queue and cache are shared across workers. Never put anything private into a query (names, addresses, e-mail, keys, file paths, project names): the sources store it. Results are leads and can be stale, so open the page before you quote it. Nothing is ever bought.",
 		parameters: {
 			query: { type: "string", required: true, description: "The search query." },
 			// Optional parameters omit `required` (the DSH schema compiler only

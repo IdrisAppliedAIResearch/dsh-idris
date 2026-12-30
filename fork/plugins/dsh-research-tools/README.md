@@ -7,7 +7,7 @@ OpenCode plugin `~\.config\opencode\plugins\research-tools.js`.
 
 | tool | wraps | purpose |
 | --- | --- | --- |
-| `research_search` | `shared.search(args, signal)` | On-demand local Chrome/DuckDuckGo discovery; shared queue/cache across workers; an Exa fallback, if it is switched on (stops on 402). |
+| `research_search` | `shared.search(args, signal)` | Asks the sources in `settings.json` (`search_order`) one after the other: Keenable, Mwmbl, Exa. Shared queue/cache across workers. The sources store the queries, so nothing private belongs in one. |
 | `research_fetch` | `shared.page(url, signal)` | Read a known public URL directly — extracted text, links, JSON-LD job postings, timestamp, exact access/error category; obeys robots; shares access-block/cooldown memory. |
 | `research_browser` | `shared.browser(url, signal)` | Render a JavaScript page in an invisible on-demand browser (its own Playwright browser per request; no external debug port). |
 | `career_jobs` | `shared.career(args, signal)` | Workday boards/postings with correct tenant, POST pagination, `jobDescription`/`canApply`; other sites return direct HTML/JSON evidence. |
@@ -63,7 +63,7 @@ returned as a JSON string and rendered as text.
   removes it. Restore the three files of this package (and the two profile
   patch entries) before booting DSH again; a missing package fails boot
   loudly.
-- `research_search` and `research_browser` launch a local headless browser
+- `research_browser` launches a local headless browser
   (Playwright + the machine's edge/msedge). First launch in a process takes
   a few extra seconds.
-- The Exa fallback stops on HTTP 402 and never buys anything.
+- Exa stops on HTTP 402, and nothing is ever bought.
