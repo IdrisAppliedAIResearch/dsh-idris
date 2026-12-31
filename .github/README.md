@@ -11,6 +11,7 @@ An **unofficial fork** of [DeepSeek Harness](https://github.com/deepseek-ai/deep
 
 - **[fork](https://github.com/IdrisAppliedAIResearch/dsh-idris/tree/idris/fork)**: plugins for running DSH with local models (guarded removals, a safe browser, research, dictation, work for several local agents), skills, and everything that puts one agent on a desktop and one on a laptop into the same chat. It includes a [guide for bringing another device on board](https://github.com/IdrisAppliedAIResearch/dsh-idris/blob/idris/fork/bridge/playbook/README.md).
 - **[shared-browser](https://github.com/IdrisAppliedAIResearch/dsh-idris/tree/idris/packages/experimental/shared-browser)**: the agent's browser as a live tab in DSH. You watch it work, and click, scroll and type in the same page yourself, on the desktop or on a phone. When it cannot get any further, for example at a sign-in, it asks you and goes on by itself afterwards.
+- **[artifacts](https://github.com/IdrisAppliedAIResearch/dsh-idris/tree/idris/packages/experimental/artifacts)**: one button and one list for everything a chat has made: files, pictures and the browser, also what programs and subagents have made. New results open by themselves on the desktop, and on a phone you can share them.
 - **[conversation-bridge](https://github.com/IdrisAppliedAIResearch/dsh-idris/tree/idris/packages/experimental/conversation-bridge)**: the plugin behind that chat. Its app is [agent-group-chat](https://github.com/IdrisAppliedAIResearch/agent-group-chat). It also has a chat for you and Claude Code alone, and a tool with which an agent restarts what it runs on and goes on afterwards.
 
 ## Before you use it
@@ -37,7 +38,7 @@ An **unofficial fork** of [DeepSeek Harness](https://github.com/deepseek-ai/deep
 ```bash
 corepack enable && pnpm install --ignore-scripts
 git config core.hooksPath fork/hooks
-node node_modules/vitest/vitest.mjs run packages/experimental/conversation-bridge/tests packages/experimental/shared-browser/tests
+node node_modules/vitest/vitest.mjs run packages/experimental/conversation-bridge/tests packages/experimental/shared-browser/tests packages/experimental/artifacts/tests
 ```
 
 - One branch per subject, small commits that say why, then merge into `idris`. Upstream's rules are in [AGENTS.md](../AGENTS.md). Our own things stay in `fork`, so that upstream's updates stay easy.
@@ -68,11 +69,11 @@ It needs a commit for everything it installs, and never restarts anything. The s
 
 **DSH, and our changes in its files,** are under the [MIT license](../LICENSE) of their authors, so that our changes can go back there. The dictation plugin in `fork/plugins/dsh-stt-whisper` is mostly their code and MIT as well.
 
-**Our own part,** the folders `fork`, `packages/experimental/conversation-bridge` and `packages/experimental/shared-browser`, is **dual licensed** by Idris Applied AI Research:
+**Our own part,** the folders `fork`, `packages/experimental/conversation-bridge`, `packages/experimental/shared-browser` and `packages/experimental/artifacts`, is **dual licensed** by Idris Applied AI Research:
 
 - [AGPL-3.0-or-later](../fork/LICENSE): free, for everyone. If others use your version, also over a network, they must be able to get its source.
 - A [commercial license](../fork/COMMERCIAL-LICENSE.md), if you want to keep your changes private: write to [idrisappliedairesearch@gmail.com](mailto:idrisappliedairesearch@gmail.com).
 
 Pull requests to our own part need a short [agreement](CONTRIBUTING.md#contributor-agreement), so that both licenses can cover them.
 
-These two packages carry the scope `@deepseek-ai` because the workspace they are built in requires that. They are not published, and not DeepSeek's.
+These three packages carry the scope `@deepseek-ai` because the workspace they are built in requires that. They are not published, and not DeepSeek's.
