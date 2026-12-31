@@ -3,7 +3,8 @@
     python check_all.py
 
 It opens every page on this PC and from the laptop, tries the ports on which nothing may answer, asks the lock how it
-is, looks for sessions that DSH hides by mistake (session_lists.py), and has both agents say hi in a quiet chat, which
+is, looks for sessions that DSH hides by mistake (session_lists.py), whether the shared browser is there and closed to
+strangers, and has both agents say hi in a quiet chat, which
 it removes again with its session. Nothing else is changed and no notification is sent. It ends with 1 if something is
 wrong.
 
@@ -62,6 +63,21 @@ def there():
             check(f'opens from the laptop: {what}', status == '200', '' if status == '200' else status)
 
 
+def browsers(away):
+    """The shared browser is there in both DSH, and closed to whoever is not signed in."""
+    ask = ("import http.client,sys;c=http.client.HTTPConnection('127.0.0.1',int(sys.argv[1]),timeout=5);"
+           "c.request('GET','/api/shared-browser?session=check',headers={'Connection':'Upgrade','Upgrade':'websocket','Sec-WebSocket-Version':'13','Sec-WebSocket-Key':'AAAAAAAAAAAAAAAAAAAAAA=='});print(c.getresponse().status)")
+    def tell(name, run):
+        try:
+            status = run()
+        except Exception as error:  # noqa: BLE001 - whatever it is, it is not there
+            status = type(error).__name__
+        check(f'the browser is there, for you only: {name}', status == '401', '' if status == '401' else status)
+    tell('desktop', lambda: subprocess.run([sys.executable, '-c', ask, '3081'], capture_output=True, text=True, timeout=20, check=True).stdout.strip())
+    if not away:
+        tell('laptop', lambda: laptop(f"python -c \"{ask}\" 3091").strip().splitlines()[-1])
+
+
 def lock():
     """Both PCs, if they have one. It marks what is wrong with !! itself."""
     for name, program in (('the lock', '~/owner-lock/switch.mjs'), ("the laptop's lock", '~/owner-lock/laptop/laptop.mjs')):
@@ -113,6 +129,7 @@ if away:
     check('the laptop is there', False, 'off, asleep or away')
 else:
     there()
+browsers(presence() != 'online')      # the laptop's DSH may be off
 lock()
 lists(away)
 agents()

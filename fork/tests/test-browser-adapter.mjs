@@ -57,10 +57,11 @@ console.log("\n[adapter] @idris/dsh-browser-tools shape");
 	check("exports Config/apply/inject/name", typeof adapter.apply === "function" && adapter.name === "browser-tools" && Array.isArray(adapter.inject));
 	const tools = [], prompts = [];
 	const effects = [];
+	let asked = 0, answer = "allowed-once";
 	const ctx = {
 		tools: { register: (t) => { tools.push(t); return () => {}; } },
 		inject: (deps, fn) => fn({ systemPrompt: { context: (c) => { prompts.push(c); return () => {}; } } }),
-		waterfall: async () => "allowed-once",
+		waterfall: async () => { asked++; return answer; },
 		effect: (fn) => { const d = fn(); effects.push(d); return () => {}; },
 		provide: () => {}, on: () => {}, get: () => undefined,
 	};
@@ -76,6 +77,12 @@ console.log("\n[adapter] @idris/dsh-browser-tools shape");
 	const execW = { agent: { session: { id: "adapters-test-w", requestHeader: () => ({ config: { model: "qwen4-35b-a3b-subagent" } }) } }, name: "browser_status" };
 	const outW = JSON.parse((await statusTool.execute({}, execW)).text);
 	check("worker strict ratchet via adapter", outW.strict === true && outW.posture === "unattended");
+	// a subagent's question would stand in a chat that nobody has open: nobody is asked, and it is told no
+	const openTool = tools.find((t) => t.name === "browser_open"), byWhom = async (id, more) => { asked = 0; return JSON.parse((await openTool.execute({ url: "https://example.com/account/delete" }, { agent: { session: { id, header: { id, ...more }, requestHeader: () => ({ config: { model: "qwen4-35b-a3b" } }) } }, name: "browser_open" })).text); };
+	answer = "rejected";
+	const ofMain = await byWhom("adapters-test-main", {}), askedMain = asked, ofSub = await byWhom("adapters-test-sub", { origin: "subagent", delegationDepth: 1 });
+	check("the main agent's consent question reaches the user", askedMain === 1 && /rejected/.test(JSON.stringify(ofMain)));
+	check("a subagent's does not, and is refused", asked === 0 && ofSub.status !== "ok" && /unavailable/.test(JSON.stringify(ofSub)));
 	// headless mount posture
 	const tools2 = [];
 	const ctx2 = { provide: () => {}, on: () => {}, get: () => undefined, tools: { register: (t) => { tools2.push(t); } }, inject: (d, fn) => fn({ systemPrompt: { context: () => () => {} } }), waterfall: async () => "unavailable", effect: (fn) => { const d = fn(); effects.push(d); return () => {}; } };

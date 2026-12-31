@@ -50,12 +50,27 @@ removal/deletion must be approved by the user manually, one target at a time**.
     protected one. The built-in floor lives in CODE (this
     package) so a config mistake can only extend the wall; the profile
     patch's lists add machine-specific entries and survive an npm update.
-  - Subagents can never delete: `subagentPolicy: never` (default) denies
-    with a recommend-the-cleanup reason; `ask` downgrades a subagent's AUTO
-    to REVIEW.
+  - A subagent is never AUTO, also with `subagentPolicy: ask`: that makes it
+    a REVIEW.
   - Config keys (judge only, all optional): `protectedPrefixes`,
-    `protectedExtensions`, `scratchRoots`, `subagentPolicy`, `llmUpgrade`
+    `protectedExtensions`, `scratchRoots`, `llmUpgrade`
     (stub, off by default; the wall is re-checked after any upgrade).
+
+### Subagents and teammates
+
+With `ask` and `judge`, a subagent or a teammate of Agent Teams removes nothing
+and asks nobody. Nobody has its chat open, so a question in it would leave it
+standing, and with it everybody who waits for it. DSH refuses their other
+questions as well (permissions, `ask_user_question`).
+
+- `approved_removal` is not among their tools, and a removal command is refused
+  at once.
+- They are told to end their work with a list of what they leave behind: full
+  paths, each with delete, keep or unsure.
+- The main agent is told to settle these lists as its last step. Its questions
+  come in the chat that the person reads.
+
+`subagentPolicy: ask` lets them ask in their own chat instead.
 
 ### What is detected
 

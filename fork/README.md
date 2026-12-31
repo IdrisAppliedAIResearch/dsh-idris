@@ -4,7 +4,7 @@ What we run next to DSH: plugins for local models on a Windows PC, skills, and e
 
 | Plugin | What it does |
 | --- | --- |
-| `dsh-removal-approvals` | Nothing is deleted before you agree, one target at a time. In runs that nobody watches, an agent may delete only what it made itself, and lists the rest for you. |
+| `dsh-removal-approvals` | Nothing is deleted before you agree, one target at a time. Subagents and teammates ask nothing: they list what is left over, and the main agent asks you at the end. In runs that nobody watches, an agent may delete only what it made itself, and lists the rest for you. |
 | `dsh-browser-tools` | A browser of its own for the agent, with a policy, your consent for anything that changes something, and a journal. With [shared-browser](../packages/experimental/shared-browser) you see it live in DSH and use it together. |
 | `dsh-research-tools` | Search, read and render public pages through one shared queue that respects `robots.txt` and blocked pages. |
 | `dsh-delegate-muse` | Gives up to five tasks at once to workers on one local model, and puts the model back afterwards. |

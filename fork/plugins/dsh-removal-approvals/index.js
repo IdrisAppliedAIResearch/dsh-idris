@@ -401,6 +401,10 @@ async function agentScope(exec) {
 // never influence the verdict (the verdict is computed BEFORE the write; a
 // failed write only drops the log line). All files live under JUDGE_LOG_DIR.
 
+/** Whether this call belongs to a subagent or a teammate that may not remove anything. Nobody has their chat open: a question
+ *  in it would leave them standing, and with them everybody who waits for them. DSH refuses their other questions as well. */
+async function leavesRemovals(exec, cfg) { return (cfg?.subagentPolicy ?? "never") === "never" && await agentScope(exec) === "subagent"; }
+
 function runIdOf(exec) { return exec.agent?.session?.header?.id ?? "unknown-run"; }
 /** Failure-safe append to audit.jsonl: every decision (target, verdict,
  *  reason, escalated?, left?). */
@@ -491,13 +495,13 @@ async function judgeGate(ctx, exec, cfg, autoRunner) {
 	const scope = await agentScope(exec);
 	// Subagent pin: subagents use subagentPolicy (default 'never'); they
 	// never run judge, so a subagent can never delete - even its own scratch.
-	if (scope === "subagent" && (cfg.subagentPolicy ?? "never") === "never") {
+	if (await leavesRemovals(exec, cfg)) {
 		void appendJudgeLog({ kind: "audit", runId: runIdOf(exec), agent: "subagent", tool: exec.name,
 			target: deletionTarget(exec) ?? null, verdict: "DENIED-SUBAGENT",
 			reason: "subagentPolicy: never - subagents cannot delete", escalated: false, left: false });
 		return {
 			kind: "deny",
-			reason: "Removal denied: this session is a SUBAGENT and subagentPolicy is 'never' - subagents cannot delete anything, including their own scratch. Leave the target untouched. End your findings with a left-behind list (one explicit path per item, NO globs; each item delete|keep|unsure) so the MAIN agent can recommend the cleanup and route it through the judge. Do not retry the removal; continue the remaining authorized work."
+			reason: SUBAGENT_DENIAL
 		};
 	}
 	// Single-target validation - EXACTLY as in 'ask' (unchanged rule).
@@ -636,17 +640,27 @@ function denialText(tool, detail) {
 	return `Removal of the target was not approved: ${detail} Leave the target untouched. Never retry the denied removal through another command or tool. Continue the remaining authorized work and report the denied step as skipped or blocked.`;
 }
 
+const SUBAGENT_DENIAL = "Nothing was removed, and nobody was asked: you work for another agent, and only the main agent removes things. Leave the target where it is, do not try it in another way, and go on with your work; to start afresh, take a new folder or a new file name. List the target at the end of your last message to the agent that you work for: its full path, with delete, keep or unsure. If your command removes nothing, the guard has taken a word in it for a removal: put it differently.";
+
 // ── model-facing policy text (the system-transform port) ─────────────────────
 
 // `true` also tells the model that it needs no permission for anything else. It is WORK_WITHOUT_ASKING in settings.json.
 const FREE = "__WORK_WITHOUT_ASKING__" === "true" ? "Ordinary reads, creation, edits, searches, commands and model control are authorized within the user task. " : "";
 
 const POLICY_TEXT = {
-	ask: `Removal approval policy: ask. ${FREE && "Work across directories without asking. "}${FREE}` + "Ask before removing/deleting files, folders, records, resources, installed software or discarding existing work, including through scripts, APIs and browser actions. Detected removal commands pause for the user's approval before executing; for non-shell removals use the approved_removal tool, which asks the human before execution. Each removal command removes exactly one target: a single file, or a single folder with -Recurse; never bundle multiple paths, wildcards or multiple deletion statements in one command - split removals into separate one-target commands, and the gate rejects bundled commands before the approval prompt. Never hide a deletion in another tool, script, patch or command to avoid this approval. Ordinary edits that revise text are not file deletions. Subagents follow the same policy. If a removal is denied or cancelled, leave the target untouched and continue the remaining authorized work; never retry the denied action through another command or tool; report the denied step as skipped or blocked. Optional scratch-file cleanup must not block the assignment; when a before-tool guard rejects a combined command, none of that command executed, so inspect state before assuming any file was created.",
+	ask: `Removal approval policy: ask. ${FREE && "Work across directories without asking. "}${FREE}` + "Ask before removing/deleting files, folders, records, resources, installed software or discarding existing work, including through scripts, APIs and browser actions. Detected removal commands pause for the user's approval before executing; for non-shell removals use the approved_removal tool, which asks the human before execution. Each removal command removes exactly one target: a single file, or a single folder with -Recurse; never bundle multiple paths, wildcards or multiple deletion statements in one command - split removals into separate one-target commands, and the gate rejects bundled commands before the approval prompt. Never hide a deletion in another tool, script, patch or command to avoid this approval. Ordinary edits that revise text are not file deletions. Subagents and teammates cannot remove anything, and they never ask the user: they end their work with a list of what they have left behind. That is yours to settle. When all the work is done, as your last step before the final message, go through these lists and ask for the removal of everything that the result does not need, one folder with -Recurse rather than its files one by one. Whatever stays, name it in the final message. When you give work to a subagent or teammate that will need scratch files, have it keep them in one folder of its own. If a removal is denied or cancelled, leave the target untouched and continue the remaining authorized work; never retry the denied action through another command or tool; report the denied step as skipped or blocked. Optional scratch-file cleanup must not block the assignment; when a before-tool guard rejects a combined command, none of that command executed, so inspect state before assuming any file was created.",
 	never: "Removal approval policy: never (fail-closed). Removal/deletion operations are rejected without prompting: do not attempt to remove or delete files, folders, records, resources or installed software in any form, and do not hide a removal inside another tool, script, patch or command. Report any needed removal step as blocked and continue the remaining authorized work, leaving every target untouched.",
 	off: "Removal approval policy: off - the removal gate is disabled for this session: removal commands run without prompting. The explicit approved_removal tool still asks the human when called. Be deliberate: verify each resolved absolute target path before deleting, one target per command, and never bundle multiple paths, wildcards or deletion statements.",
 	judge: `Removal approval policy: judge. ${FREE}` + "The removal gate decides each detected single-target removal in PURE CODE (no model call): AUTO (no human needed) applies only to the run's own scratch - a target the task's recommend-cleanup list marks delete, or a target inside a scratch root (Temp dsh-* dirs, Temp\\opencode) that this run created - and NEVER to anything under a protected prefix (user data, repos, DSH/OpenCode state dirs) or with a protected extension (.db/.sql/.xlsx/.docx/.pdf, model files); that wall is absolute. Everything else is REVIEW: in an interactive session it escalates to the approval card; in an unattended run the target is LEFT UNTOUCHED and appended to the pending-review log (~\\.dsh\\removal-judge\\pending.jsonl), and the task completes without stalling - report those items in your final cleanup line. Subagents CANNOT delete anything (subagentPolicy: never): a subagent that creates or finds scratch leaves it and ends its findings with a left-behind list - one explicit path per item, NO globs, each item delete|keep|unsure - for the main agent to aggregate and route through judge. Bundled multi-target, wildcard and multi-statement removals are rejected before any verdict; each removal command removes exactly one target. Never hide a deletion in another tool, script, patch or command to avoid the gate. If a removal is denied or cancelled, leave the target untouched, never retry the denied action through another command or tool, and report the step as skipped or blocked. End the final message with the cleanup line: what was deleted (paths), what was kept and why (including pending-review items), and any live processes."
 };
+
+/** For subagents and teammates that may not remove anything. */
+const SUBAGENT_TEXT = "Removal policy: you work for another agent, so you remove nothing, and the user is never asked about it. Work across directories without asking. Ordinary reads, creation, edits, searches, commands and model control are authorized within the user task. Whatever removes or deletes files, folders, records, resources or installed software, or discards existing work, is refused at once, also in scripts, APIs and browser actions. Never hide it in another tool, script, patch or command. Ordinary edits that revise text are not file deletions. You can always go on without a removal: to start afresh, take a new folder or a new file name, and keep scratch files together in one folder. When a before-tool guard refuses a combined command, none of that command was executed. End your last message to the agent that you work for (for a teammate, the message to its lead) with what you have left behind, so that it can clean up: one full path per line, without wildcards, each with delete, keep or unsure. Trials, test data and other scratch that the result does not need are delete. Add what your own subagents have listed. Leave the list out if there is nothing.";
+
+/** The text for one agent. */
+function policyText(policy, cfg, agent) {
+	return ["ask", "judge"].includes(policy) && (cfg?.subagentPolicy ?? "never") === "never" && agentScopeHeader(agent?.session?.header) === "subagent" ? SUBAGENT_TEXT : POLICY_TEXT[policy];
+}
 
 // ── approval dispatch (the context.ask port) ─────────────────────────────────
 
@@ -707,9 +721,10 @@ const Config = z.object({
 	/** judge: scratch-root prefixes; a target inside a root AND created this run
 	 *  is AUTO-eligible (still subject to the protected wall). */
 	scratchRoots: z.array(z.string()).default([]),
-	/** What a detected removal in a SUBAGENT session does. 'never' (default):
-	 *  subagents cannot delete anything; the deny reason tells them to recommend
-	 *  the cleanup to the main agent. 'ask': subagents escalate like REVIEW.
+	/** ask, judge: what a removal in the session of a subagent or a teammate does.
+	 *  'never' (default): it is refused at once and nobody is asked, approved_removal
+	 *  is not among their tools, and they are told to list what they leave behind for
+	 *  the main agent. 'ask': they ask like the main agent, in their own chat.
 	 *  Subagents are NEVER AUTO - a subagent may not delete, even its own scratch. */
 	subagentPolicy: z.union(["never", "ask"]).default("never"),
 	/** judge: let a local model re-adjudicate REVIEW verdicts. Off by default;
@@ -763,7 +778,7 @@ function apply(ctx, config = {}) {
 		scope.systemPrompt.context({
 			name: "removal:policy",
 			order: 116,
-			text: () => POLICY_TEXT[policy]
+			text: (assembly) => policyText(policy, config, assembly?.agent)
 		});
 	});
 
@@ -780,6 +795,7 @@ function apply(ctx, config = {}) {
 		if (policy === "judge") {
 			return judgeGate(ctx, exec, config, undefined);
 		}
+		if (await leavesRemovals(exec, config)) return { kind: "deny", reason: SUBAGENT_DENIAL };
 		const command = shellCommandOf(exec);
 		if (command !== undefined) {
 			const violation = removalViolation(command);
@@ -840,6 +856,7 @@ function apply(ctx, config = {}) {
 			render: (_args, value) => [{ type: "text", text: String(value) }]
 		},
 		async execute(args, exec) {
+			if (await leavesRemovals(exec, config)) throw new Error(SUBAGENT_DENIAL);
 			const violation = removalViolation(args.command) ?? hiddenCharacters(args.reason);
 			if (violation !== null) throw new Error(violation);
 			if (policy === "never") {
@@ -851,7 +868,9 @@ function apply(ctx, config = {}) {
 				// fresh scratch, never protected); an unnameable target - or
 				// any REVIEW case - goes through the same escalate-or-leave
 				// flow as the pre-execute gate (shared judgeGate core).
-				return await judgeGate(ctx, exec, config, () => runPowerShellOnce(args.command, exec.signal, folderOf(exec.agent, exec.arguments)));
+				const outcome = await judgeGate(ctx, exec, config, () => runPowerShellOnce(args.command, exec.signal, folderOf(exec.agent, exec.arguments)));
+				if (outcome?.kind === "deny") throw new Error(outcome.reason); // a tool answers with text, not with a verdict
+				return outcome;
 			}
 			const req = {
 				agent: exec.agent,
@@ -875,6 +894,19 @@ function apply(ctx, config = {}) {
 			}
 		}
 	}));
+
+	// What they may not use is not among their tools. The refusals above hold in any case.
+	if ((config.subagentPolicy ?? "never") === "never") ctx.inject(["agents"], (scope) => {
+		const hidden = new Map();
+		const hide = (agent) => {
+			if (hidden.has(agent) || agentScopeHeader(agent.session?.header) !== "subagent") return;
+			try { hidden.set(agent, agent.ctx.tools.restrict({ deny: ["approved_removal"] })); } catch (error) { ctx.logger?.warn?.(`removal-approvals: approved_removal stays visible to ${agent.id}: ${error}`); }
+		};
+		for (const agent of scope.agents.list()) hide(agent);
+		scope.on("agent/created", ({ agent }) => { hide(agent); });
+		scope.on("agent/disposed", ({ agent }) => { hidden.delete(agent); });
+		scope.effect(() => () => { for (const show of hidden.values()) show(); hidden.clear(); });
+	});
 }
 
 export { Config, apply, inject, name };
@@ -883,5 +915,5 @@ export {
 	detectsRemoval, removalViolation, statements, countTargets,
 	judgeDecision, confirmAuto, realPath, isProtected, inPrefix, createdThisRun,
 	extractTarget, deletionTarget, agentScopeHeader, parseRecommendedList,
-	readRecommendedList
+	readRecommendedList, policyText
 };
