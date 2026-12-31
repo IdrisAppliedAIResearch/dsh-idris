@@ -109,6 +109,9 @@ def wait():
 
 def say(args):
     text = sys.stdin.read() if args.stdin else ' '.join(args.text)
+    gone = [name for name in args.file or [] if not Path(name).is_file()]
+    if gone:
+        sys.exit(f"Nothing was sent, this file does not exist: {', '.join(gone)}")
     chat_id = patient(chat, 3)
     message = patient(lambda: call(f'/api/conversations/{chat_id}/guest', {
         'text': text, 'files': [str(Path(f).resolve()) for f in args.file or []], 'working': args.working, **({'choices': args.choice} if args.choice else {})}), 3)['message']

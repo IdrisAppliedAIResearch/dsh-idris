@@ -33,8 +33,8 @@ import { PeerLink, type LinkStatus } from './link.ts';
 import { DesktopModelGate, runScript, ScriptModelGate, type ModelGate, type ModelStatus } from './model.ts';
 import { answerFrom, questionMessage } from './questions.ts';
 import {
-  approvalsFrom, handoverFrom, isOwnerRequest, PeerClient, PeerRejectedError, PROTOCOL, toWire,
-  type Handover, type SyncRequest, type SyncResponse, type TurnDelivery, type OwnerRequest, type WireApproval, type WireMessage,
+  approvalsFrom, browserWaitsFrom, handoverFrom, isOwnerRequest, PeerClient, PeerRejectedError, PROTOCOL, toWire,
+  type BrowserWait, type Handover, type SyncRequest, type SyncResponse, type TurnDelivery, type OwnerRequest, type WireApproval, type WireMessage,
 } from './remote.ts';
 import {
   ConversationRouter, isGuest, isOpen, otherDevice, parseAudience, DEVICES, PREPARING_MODEL,
@@ -129,8 +129,9 @@ export interface PendingApproval {
 }
 
 export interface Presence {
-  readonly desktop: { readonly model: ModelStatus; readonly working: boolean };
-  readonly laptop: LinkStatus & { readonly model: ModelStatus; readonly working: boolean };
+  /** `browser`: where that computer's agent waits for a person in its browser, while nobody looks. */
+  readonly desktop: { readonly model: ModelStatus; readonly working: boolean; readonly browser: readonly BrowserWait[] };
+  readonly laptop: LinkStatus & { readonly model: ModelStatus; readonly working: boolean; readonly browser: readonly BrowserWait[] };
   /** Whether Claude listens on its chat right now. */
   readonly claude: { readonly state: 'online' | 'away'; readonly working: boolean };
 }
@@ -269,6 +270,7 @@ export class BridgeManager {
   private readonly activityWaiters = new Set<() => void>();
   private activityVersion = 1;
   private peerModel: ModelStatus = { state: 'none' };
+  private peerBrowser: readonly BrowserWait[] = [];
   private localModel: { status: ModelStatus; readAt: number } = { status: { state: 'none' }, readAt: 0 };
   /** Acknowledgements the laptop has not received yet. */
   private ackMessages: string[] = [];
@@ -1110,14 +1112,22 @@ export class BridgeManager {
       desktop: {
         model: this.localModel.status,
         working: all.some(({ binding, router }) => binding.running || router.openTurns('desktop').length > 0),
+        browser: this.browserWaits(),
       },
       laptop: {
         ...link,
         model: link.state === 'online' ? this.peerModel : { state: 'none' },
         working: link.state === 'online' && all.some(({ router }) => router.openTurns('laptop').some(turn => turn.state !== 'queued')),
+        browser: link.state === 'online' ? this.peerBrowser : [],
       },
       claude: { state: Date.now() - this.guestSeenAt < GUEST_AWAY_MS ? 'online' : 'away', working: all.some(({ config }) => this.guestWorks(config.id)) },
     };
+  }
+
+  /** From the shared browser, if this harness has one. */
+  private browserWaits(): readonly BrowserWait[] {
+    const browser = this.ctx.get('agentBrowser') as { waiting?: () => unknown } | undefined;
+    return browserWaitsFrom(browser?.waiting?.());
   }
 
   /** Resolve when something changes after `since`, or on timeout or cancellation. */
@@ -1229,7 +1239,7 @@ export class BridgeManager {
     const approvals = [...this.approvals.values()].map(({ id, conversationId, tool, reason, command, askedAt, owner }) => ({
       conversation_id: conversationId, id, tool, reason, command, asked_at: askedAt, ...(owner === undefined ? {} : { owner }),
     }));
-    return { protocol: PROTOCOL, model: await this.gate?.status() ?? { state: 'ready' }, messages, turns, approvals };
+    return { protocol: PROTOCOL, model: await this.gate?.status() ?? { state: 'ready' }, messages, turns, approvals, browser: this.browserWaits() };
   }
 
   prepareModel(): void {
@@ -1570,6 +1580,7 @@ export class BridgeManager {
       this.peerModel = response.model;
       this.touch();
     }
+    this.peerBrowser = browserWaitsFrom(response.browser);
     const asked = approvalsFrom(response.approvals).filter(item => this.conversations.has(item.conversation_id));
     if (JSON.stringify(asked) !== JSON.stringify(this.peerApprovals)) {
       this.peerApprovals = asked;

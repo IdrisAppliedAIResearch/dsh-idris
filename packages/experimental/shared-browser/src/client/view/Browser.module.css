@@ -1,0 +1,442 @@
+/* The toolbar, address line and notices follow DSH's own browser tab (ui-sidebar-browser), so that this tab looks at home beside the others. */
+.root {
+  --control: 28px;
+
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  /* The page ends above the bar at the lower edge of an iPhone. */
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-base);
+}
+
+.toolbar {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  align-items: center;
+  box-sizing: border-box;
+  height: calc(var(--control) + 10px);
+  padding: 5px 6px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
+}
+
+.root .tool {
+  flex: 0 0 auto;
+  width: var(--control);
+  height: var(--control);
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+  border-radius: var(--dsw-radius-sm);
+}
+
+@media (hover: hover) {
+  .root .tool:hover:not(:disabled) {
+    color: var(--dsw-alias-label-primary);
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.root .tool:disabled {
+  color: var(--dsw-alias-label-quaternary, var(--dsw-alias-label-dimmed));
+  opacity: 1;
+  cursor: default;
+}
+
+.address {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--control);
+  box-sizing: border-box;
+  padding: 0 9px;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xxs-12);
+  text-align: center;
+  text-overflow: ellipsis;
+  background: var(--dsw-alias-bg-layer-1);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+}
+
+.address::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.address:focus {
+  text-align: left;
+  outline: 1px solid var(--dsw-alias-state-business-primary);
+  outline-offset: -1px;
+}
+
+.tabs {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  padding: 4px 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
+}
+
+.tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.chip {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 88px;
+  max-width: 180px;
+  height: 26px;
+  color: var(--dsw-alias-label-secondary);
+  border-radius: var(--dsw-radius-sm);
+}
+
+.chip[data-active] {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-active);
+}
+
+@media (hover: hover) {
+  .chip:hover:not([data-active]) {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.chipTitle,
+.chipClose {
+  height: 100%;
+  padding: 0;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  cursor: pointer;
+}
+
+.chipTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-left: 9px;
+  overflow: hidden;
+  font: var(--dsw-font-xxs-12);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chipClose {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* The agent needs the person: the strip of DSH's own approvals. */
+.waiting {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 6px 6px 12px;
+  background: var(--dsw-alias-state-warn-tertiary);
+}
+
+.waitingReason {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: 4lh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  font: var(--dsw-font-xs-13);
+}
+
+.waiting > :last-child {
+  flex: none;
+}
+
+.notice {
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.content {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The page under the finger must never scroll or zoom; the picture does that by itself. */
+.place {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  touch-action: none;
+  overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.place:not([data-pictured]) {
+  visibility: hidden;
+}
+
+.canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* A line inside the edge while the agent works. It comes at once and leaves slowly, so that quick steps do not flicker. */
+.place::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 2px var(--dsw-alias-state-business-primary);
+  opacity: 0;
+  transition: opacity 400ms var(--ds-ease-in-out) 500ms;
+}
+
+.place[data-agent]::after {
+  opacity: 0.45;
+  transition: opacity 120ms var(--ds-ease-in-out);
+}
+
+:global(html[data-input-modality='keyboard']) .place:focus-within {
+  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline-offset: -2px;
+}
+
+.mark {
+  position: absolute;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 2px solid var(--dsw-alias-state-business-primary);
+  border-radius: var(--dsw-radius-sm);
+  opacity: 0;
+}
+
+.mark[data-shown] {
+  animation: mark 700ms var(--ds-ease-in-out);
+}
+
+@keyframes mark {
+  0% { opacity: 0; transform: scale(1.04); }
+  20%, 60% { opacity: 0.9; transform: none; }
+  100% { opacity: 0; }
+}
+
+/* The device writes in here. It cannot be seen, but it has to be a real field that is large enough for the letters: an iPhone zooms in on small ones. */
+.typing {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  width: 40px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-primary);
+  font-size: 16px;
+  line-height: 24px;
+  white-space: nowrap;
+  pointer-events: none;
+  background: transparent;
+  border: 0;
+  outline: none;
+  opacity: 0;
+  resize: none;
+}
+
+/* Writing that is still being put together, such as Japanese, has to be seen before it is sent. */
+.typing[data-composing] {
+  width: 240px;
+  padding: 0 6px;
+  background: var(--dsw-alias-bg-layer-2);
+  border-radius: var(--dsw-radius-xs);
+  box-shadow: var(--dsw-elevation-panel);
+  opacity: 1;
+}
+
+/* Tells whoever came here with the keyboard how to get out again, and then makes room for the page. */
+.way {
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  display: none;
+  gap: 6px;
+  align-items: center;
+  padding: 4px 10px;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  white-space: nowrap;
+  background: var(--dsw-alias-bg-layer-2);
+  border-radius: var(--dsw-radius-sm);
+  box-shadow: var(--dsw-elevation-panel);
+  opacity: 0;
+  transform: translateX(-50%);
+}
+
+:global(html[data-input-modality='keyboard']) .place:focus-within .way {
+  display: flex;
+  animation: hint 5s linear;
+}
+
+@keyframes hint {
+  0% { opacity: 0; }
+  4%, 94% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+.start {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  pointer-events: none;
+}
+
+.message {
+  max-width: 40ch;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xs-13);
+  text-align: center;
+}
+
+/* Looks like the links in the browser's rows. */
+.again {
+  position: relative;
+  max-width: 100%;
+  padding: 0;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
+  text-decoration: underline dotted;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  pointer-events: auto;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .again:hover {
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+.outage {
+  position: absolute;
+  top: 8px;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.outage > * {
+  pointer-events: auto;
+}
+
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.titleIcon {
+  flex: 0 0 auto;
+}
+
+@media (pointer: coarse) {
+  .root {
+    --control: 36px;
+  }
+
+  .toolbar {
+    gap: 2px;
+    height: calc(var(--control) + 8px);
+    padding: 4px 6px;
+  }
+
+  .root .tool svg {
+    width: 18px;
+    height: 18px;
+  }
+
+  .address {
+    margin: 0 4px;
+    font-size: 16px;
+  }
+
+  .waiting {
+    padding-block: 8px;
+  }
+
+  /* The button looks as small as the strip needs it, and all of the strip's height belongs to the finger. */
+  .waiting > :last-child {
+    position: relative;
+  }
+
+  .waiting > :last-child::after {
+    content: '';
+    position: absolute;
+    inset: -8px -6px;
+  }
+
+  .again {
+    min-height: 44px;
+  }
+
+  .chip {
+    height: 34px;
+    max-width: 220px;
+  }
+
+  .chipTitle {
+    font: var(--dsw-font-xs-13);
+  }
+
+  .chipClose {
+    width: 34px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .place::after,
+  .place[data-agent]::after {
+    transition: none;
+  }
+
+  .mark[data-shown] {
+    animation: none;
+    opacity: 0.9;
+  }
+}

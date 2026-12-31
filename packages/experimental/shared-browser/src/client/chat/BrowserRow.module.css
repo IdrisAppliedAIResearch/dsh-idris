@@ -1,0 +1,146 @@
+/* The look of DSH's own tool rows (ui-tool ToolRow and QuestionToolRow), which are not shared between packages. */
+.row {
+  display: flex;
+  flex-direction: column;
+  cursor: pointer;
+}
+
+.separator {
+  flex: none;
+  width: 2px;
+  height: 2px;
+  margin: 0 8px;
+  background: var(--dsw-alias-label-caption);
+  border-radius: 1px;
+}
+
+.link {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  color: inherit;
+  font-family: inherit;
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+/* A place to go to, where the line around it does something else or where the person is asked to come. */
+.link[data-apart] {
+  text-decoration: underline dotted;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+
+.row[data-state='error'] .link {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.row[data-state='stopped'] .link {
+  color: var(--dsw-alias-state-warn-label);
+}
+
+/* The agent cannot go on without the person. DSH says so in amber, as in its approvals and its list of sessions. */
+.row .needed {
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.reason {
+  margin: 2px 0 4px;
+  padding-left: calc(22px + var(--dsh-content-font-delta, 0px));
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--dsh-content-font-size, 14px);
+  line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+}
+
+@media (pointer: coarse) {
+  .row[data-waiting] > * {
+    min-height: 44px;
+  }
+}
+
+.details {
+  display: flex;
+  flex-direction: column;
+  cursor: auto;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  margin: 4px 0 4px 4px;
+  font: var(--dsw-font-markdown-code-block-small);
+  background: var(--dsw-alias-markdown-code-block);
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-lg);
+}
+
+.section {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  column-gap: 14px;
+  align-items: baseline;
+  max-height: 150px;
+  padding: 12px 16px;
+  overflow-y: auto;
+}
+
+.section + .section {
+  border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.label {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  color: var(--dsw-alias-label-caption);
+}
+
+.text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-secondary);
+  white-space: pre-wrap;
+}
+
+.text[data-error] {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+/* As under a picture that DSH's own tools have read. */
+.seen {
+  margin: 4px 0 4px 4px;
+}
+
+.origin {
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-markdown-code-block-small);
+  white-space: pre-wrap;
+}
+
+.inspect {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  align-self: flex-start;
+  margin: 4px 0 2px 4px;
+  padding: 2px 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 16px;
+  background: var(--dsw-alias-bg-base);
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: 999px;
+  corner-shape: round;
+  cursor: pointer;
+}

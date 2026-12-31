@@ -5,7 +5,7 @@ What we run next to DSH: plugins for local models on a Windows PC, skills, and e
 | Plugin | What it does |
 | --- | --- |
 | `dsh-removal-approvals` | Nothing is deleted before you agree, one target at a time. In runs that nobody watches, an agent may delete only what it made itself, and lists the rest for you. |
-| `dsh-browser-tools` | A browser of its own for the agent, with a policy, your consent for anything that changes something, and a journal. |
+| `dsh-browser-tools` | A browser of its own for the agent, with a policy, your consent for anything that changes something, and a journal. With [shared-browser](../packages/experimental/shared-browser) you see it live in DSH and use it together. |
 | `dsh-research-tools` | Search, read and render public pages through one shared queue that respects `robots.txt` and blocked pages. |
 | `dsh-delegate-muse` | Gives up to five tasks at once to workers on one local model, and puts the model back afterwards. |
 | `dsh-stt-whisper` | Dictation with Whisper on the CPU, so the GPU stays free for the model. |
@@ -60,7 +60,7 @@ Nothing of one PC belongs in a file: use `homedir()` in code, and `__NAME__` wit
 - **In the chat with Claude, every program on the desktop can write,** in your name or in Claude's. `claude_chat.py` tells the session when something did not come from your phone; what it may do without asking is up to that session's own permissions.
 - **DSH's address for the phone signs in by itself.** Whoever reaches it, through [desktop-controls](https://github.com/IdrisAppliedAIResearch/desktop-controls), works as you on that computer. Private network only.
 - **Leave DSH's *Developer tools* off** (under *Plugins*, *Experimental plugins*). They open a port on the computer, and whatever connects to it can run code inside DSH, without signing in. An agent could leave its sandbox that way, and get past every guard.
-- The browser refuses private addresses, login pages and password fields. Text from a page is marked as data, but a model can still be misled by it.
+- **The browser** reaches only public addresses, and never types a password: with [shared-browser](../packages/experimental/shared-browser) you sign in yourself in the same page. What you type in fields for passwords, codes and card numbers is kept from the agent, as far as such fields can be recognised. Text from a page is marked as data, but a model can still be misled by it.
 
 Please report a security problem privately, under *Security* → *Report a vulnerability*.
 

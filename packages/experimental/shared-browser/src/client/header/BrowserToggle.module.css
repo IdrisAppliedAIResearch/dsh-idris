@@ -1,0 +1,33 @@
+/* The look of DSH's symbol for the sidebar beside it (ui-sidebar-right ExpandButton), pressed as in its list of files. */
+button.toggle {
+  position: relative;
+  flex: none;
+  width: 28px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.toggle svg {
+  width: 15px;
+  height: 15px;
+}
+
+button.toggle[aria-pressed='true'] {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+/* Where DSH puts the dot on its symbol for the sidebar on the left. */
+.toggle .dot {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 0;
+}
+
+@media (pointer: coarse) {
+  .toggle::after {
+    content: '';
+    position: absolute;
+    inset: -8px;
+  }
+}

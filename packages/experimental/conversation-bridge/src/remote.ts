@@ -107,6 +107,22 @@ export function approvalsFrom(value: unknown): WireApproval[] {
       ...(item.owner === undefined ? {} : { owner: isOwnerRequest(item.owner) ? { request: item.owner.request, text: item.owner.text } : { request: '', text: '' } }) }] : []);
 }
 
+/** An agent that cannot go on in its browser without a person, while nobody looks at it. Told by the harness's shared browser. */
+export interface BrowserWait {
+  readonly session: string;
+  /** The conversation that a helper's one belongs to. */
+  readonly parent?: string;
+  /** What the person has to do, in the agent's words. */
+  readonly reason: string;
+  /** Since when, in milliseconds. */
+  readonly since: number;
+}
+
+export const browserWaitsFrom = (value: unknown): readonly BrowserWait[] => (Array.isArray(value) ? value : []).slice(0, 20)
+  .filter((one): one is BrowserWait => isRecord(one) && typeof one.session === 'string' && one.session.length <= 128
+    && (one.parent === undefined || typeof one.parent === 'string') && typeof one.reason === 'string' && typeof one.since === 'number')
+  .map(({ session, parent, reason, since }) => ({ session, ...(parent === undefined ? {} : { parent }), reason: reason.slice(0, 300), since }));
+
 export interface SyncResponse {
   readonly protocol: number;
   readonly model: ModelStatus;
@@ -115,6 +131,8 @@ export interface SyncResponse {
   readonly turns: readonly WireTurn[];
   /** What the laptop agent waits for the person to allow. */
   readonly approvals?: readonly WireApproval[];
+  /** Where its browser waits for a person. */
+  readonly browser?: readonly BrowserWait[];
 }
 
 export function toWire(message: BridgeMessage): WireMessage {

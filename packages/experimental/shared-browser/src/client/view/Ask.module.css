@@ -1,0 +1,214 @@
+/* Lies over the picture only, so that the chat beside it stays free. */
+.layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.surface {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-sizing: border-box;
+  width: min(340px, 100%);
+  max-height: 100%;
+  padding: 16px;
+  overflow: hidden;
+  pointer-events: auto;
+  background: var(--dsw-alias-bg-layer-2);
+  border-radius: var(--dsw-radius-xl);
+  box-shadow: var(--dsw-elevation-prominent);
+  animation: appear var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.surface:focus {
+  outline: none;
+}
+
+.surface[data-near] {
+  position: absolute;
+  width: min(260px, calc(100% - 16px));
+}
+
+@keyframes appear {
+  from { opacity: 0; }
+}
+
+.title {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font: var(--dsw-font-xs-13);
+  font-weight: 500;
+}
+
+.body {
+  max-height: 40vh;
+  margin: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
+  white-space: pre-wrap;
+}
+
+.body,
+.list {
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+}
+
+.surface .input {
+  box-sizing: border-box;
+  width: 100%;
+}
+
+.surface .input input {
+  height: 100%;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.actions > button {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 13px;
+  border-radius: var(--dsw-radius-sm);
+}
+
+.menu {
+  max-height: min(360px, calc(100vh - 24px));
+}
+
+/* From below, for fingers: over the bar at the lower edge of an iPhone, and above its keyboard. */
+.layer[data-touch] {
+  --below: env(safe-area-inset-bottom, 0px);
+
+  bottom: calc(-1 * var(--below));
+  align-items: flex-end;
+  padding: 0 0 var(--covered, 0px);
+}
+
+[data-covered] > .layer[data-touch] {
+  --below: 0px;
+}
+
+.mask {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  background: var(--dsw-alias-bg-mask-1);
+  animation: appear var(--ds-transition-duration) var(--ds-ease-in-out);
+}
+
+.layer[data-touch] .surface {
+  width: 100%;
+  max-height: min(80%, 560px);
+  padding: 20px 16px calc(16px + var(--below));
+  border-radius: var(--dsw-radius-panel) var(--dsw-radius-panel) 0 0;
+  animation: rise var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+}
+
+/* Above the keyboard there is little room, so the sheet may take all of it. */
+[data-covered] > .layer[data-touch] .surface {
+  max-height: 100%;
+}
+
+@keyframes rise {
+  from { transform: translateY(100%); }
+}
+
+.layer[data-touch] .title {
+  padding: 0 4px;
+  font-size: 16px;
+  line-height: 24px;
+}
+
+.layer[data-touch] .body {
+  padding: 0 4px;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.layer[data-touch] .input {
+  height: 44px;
+}
+
+.layer[data-touch] .input input {
+  font-size: 16px;
+}
+
+.layer[data-touch] .actions > button {
+  flex: 1 1 0;
+  height: 44px;
+  font-size: 15px;
+  border-radius: var(--dsw-radius-md);
+}
+
+.list {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  margin: 0 -8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.group {
+  padding: 12px 12px 4px;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+}
+
+.option {
+  display: flex;
+  flex: none;
+  gap: 12px;
+  align-items: center;
+  min-height: 48px;
+  padding: 10px 12px;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 16px;
+  line-height: 24px;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  cursor: pointer;
+}
+
+.option:active {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.option:disabled {
+  color: var(--dsw-alias-label-tertiary);
+  cursor: default;
+}
+
+.optionLabel {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .surface,
+  .mask,
+  .layer[data-touch] .surface {
+    animation: none;
+  }
+}

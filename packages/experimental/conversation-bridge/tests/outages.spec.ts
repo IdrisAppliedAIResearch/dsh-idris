@@ -10,6 +10,24 @@ const turnOf = (bridge: Bridge, device: 'desktop' | 'laptop' = 'laptop', id = 'c
   bridge.manager.turns(id).filter(turn => turn.device === device).at(-1);
 
 describe('when something is not available', () => {
+  it('tells on the desktop where either agent waits for a person in its browser', async () => {
+    let waits: unknown = [];
+    const browser = (list: () => unknown) => (ctx: Context) => { ctx.provide('agentBrowser', { waiting: list }); };
+    const one = { session: 's-1', reason: 'Please sign in', since: 1 };
+    const pair = await makePair();
+    await pair.startLaptop(undefined, browser(() => waits));
+    const desktop = await pair.startDesktop(undefined, browser(() => [{ ...one, session: 'd-1' }]));
+    const seen = async (): Promise<unknown> => (await desktop.manager.presence()).laptop.browser;
+    await until(async () => (await desktop.manager.presence()).laptop.state === 'online', 'online');
+    expect((await desktop.manager.presence()).desktop.browser).toEqual([{ ...one, session: 'd-1' }]);
+    expect(await seen()).toEqual([]);
+    waits = [{ ...one, parent: 'p-1', extra: 'x' }, null, 7, { session: 1 }, { ...one, reason: 'a'.repeat(900) }];
+    await until(async () => (await seen() as unknown[]).length === 2, 'the waits');
+    expect(await seen()).toEqual([{ ...one, parent: 'p-1' }, { ...one, reason: 'a'.repeat(300) }]);
+    waits = 'nonsense';
+    await until(async () => (await seen() as unknown[]).length === 0, 'nothing any more');
+  });
+
   it('queues for a laptop that is off and delivers when it comes back', async () => {
     const pair = await makePair({ desktop: [textResponse('got it')] });
     const desktop = await pair.startDesktop();

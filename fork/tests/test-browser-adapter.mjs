@@ -62,29 +62,30 @@ console.log("\n[adapter] @idris/dsh-browser-tools shape");
 		inject: (deps, fn) => fn({ systemPrompt: { context: (c) => { prompts.push(c); return () => {}; } } }),
 		waterfall: async () => "allowed-once",
 		effect: (fn) => { const d = fn(); effects.push(d); return () => {}; },
+		provide: () => {}, on: () => {}, get: () => undefined,
 	};
 	adapter.apply(ctx, { policy: writePolicy("adapter-i") });
-	check("seven tools registered", tools.length === 7);
+	check("eight tools registered", tools.length === 8);
 	check("eager engine at mount (policy frozen before any tool call) + disposer registered", effects.length === 1);
-	check("tool names", ["browser_open", "browser_snapshot", "browser_act", "browser_find", "browser_extract", "browser_screenshot", "browser_status"].every((n) => tools.some((t) => t.name === n)));
+	check("tool names", ["browser_open", "browser_snapshot", "browser_act", "browser_find", "browser_extract", "browser_view", "browser_wait", "browser_status"].every((n) => tools.some((t) => t.name === n)));
 	check("system-prompt guidance contributed", prompts.length === 1 && prompts[0].name === "browser:policy");
 	const statusTool = tools.find((t) => t.name === "browser_status");
 	const execI = { agent: { session: { id: "adapters-test-i", requestHeader: () => ({ config: { model: "qwen4-35b-a3b" } }) } }, name: "browser_status" };
-	const outI = JSON.parse(await statusTool.execute({}, execI));
+	const outI = JSON.parse((await statusTool.execute({}, execI)).text);
 	check("interactive posture via adapter", outI.status === "ok" && outI.posture === "interactive" && outI.strict === false);
 	const execW = { agent: { session: { id: "adapters-test-w", requestHeader: () => ({ config: { model: "qwen4-35b-a3b-subagent" } }) } }, name: "browser_status" };
-	const outW = JSON.parse(await statusTool.execute({}, execW));
+	const outW = JSON.parse((await statusTool.execute({}, execW)).text);
 	check("worker strict ratchet via adapter", outW.strict === true && outW.posture === "unattended");
 	// headless mount posture
 	const tools2 = [];
-	const ctx2 = { tools: { register: (t) => { tools2.push(t); } }, inject: (d, fn) => fn({ systemPrompt: { context: () => () => {} } }), waterfall: async () => "unavailable", effect: (fn) => { const d = fn(); effects.push(d); return () => {}; } };
+	const ctx2 = { provide: () => {}, on: () => {}, get: () => undefined, tools: { register: (t) => { tools2.push(t); } }, inject: (d, fn) => fn({ systemPrompt: { context: () => () => {} } }), waterfall: async () => "unavailable", effect: (fn) => { const d = fn(); effects.push(d); return () => {}; } };
 	adapter.apply(ctx2, { posture: "unattended", policy: writePolicy("adapter-u") });
 	const st2 = tools2.find((t) => t.name === "browser_status");
-	const outU = JSON.parse(await st2.execute({}, { agent: { session: { id: "adapters-test-u", requestHeader: () => ({ config: { model: "qwen3.8-flash-next" } }) } }, name: "browser_status" }));
+	const outU = JSON.parse((await st2.execute({}, { agent: { session: { id: "adapters-test-u", requestHeader: () => ({ config: { model: "qwen3.8-flash-next" } }) } }, name: "browser_status" })).text);
 	check("headless mount -> unattended posture", outU.posture === "unattended");
 	// unattended approval channel -> unavailable -> engine denies fail closed
 	const actTool2 = tools2.find((t) => t.name === "browser_act");
-	const actOut = JSON.parse(await actTool2.execute({ ref: "@e1" }, { agent: { session: { id: "adapters-test-u2", requestHeader: () => ({ config: { model: "qwen3.8-flash-next" } }) } }, name: "browser_act" }));
+	const actOut = JSON.parse((await actTool2.execute({ ref: "@e1" }, { agent: { session: { id: "adapters-test-u2", requestHeader: () => ({ config: { model: "qwen3.8-flash-next" } }) } }, name: "browser_act" })).text);
 	check("unattended act without page fails structured (no-page), not a crash", actOut.status === "error" && actOut.code === "no-page");
 	// dispose wiring: both mount disposers close their engines without error
 	let disposeOk = true;
