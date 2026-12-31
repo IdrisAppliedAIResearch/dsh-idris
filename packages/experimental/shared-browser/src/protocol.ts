@@ -20,6 +20,11 @@ export interface BrowserTab {
   readonly id: string
   readonly title: string
   readonly url: string
+  /**
+   * The website has turned this browser away (403, 429 or a check by Cloudflare), whoever sits in front of it. The page
+   * is shown all the same, because some let a person pass after a check. Gone with the next page.
+   */
+  readonly refused?: true
 }
 
 /** Everything around the picture. Sent when a view opens and after every change. */

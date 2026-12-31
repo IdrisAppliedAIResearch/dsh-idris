@@ -51,7 +51,7 @@ It has no settings of its own. One of the browser tools matters here: `research`
 
 - Only public web pages open, nothing on the PC itself or in your own network. The browser has no way out of its own: everything goes through a small proxy in the engine, which looks up every name itself and connects only to the address that it has checked. A site on the deny list stays closed to agents until you open it yourself, and then only in that conversation.
 - No sound, no downloads. Files can be uploaded, 48 MB at once.
-- Some sites do not let an automated browser in. This one does not pretend to be anything else.
+- Some sites do not let an automated browser in. This one does not pretend to be anything else. The tab says so and opens the page in your own browser, and the agent is told to look elsewhere.
 
 ## License
 

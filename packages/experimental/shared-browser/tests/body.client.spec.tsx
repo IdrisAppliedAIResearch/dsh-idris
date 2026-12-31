@@ -405,6 +405,50 @@ it('tells the header while it can be seen', async () => {
   expect(inFront.size).toBe(0)
 })
 
+describe('the way to the browser of this device', () => {
+  const at = (url: string, more: object = {}): Partial<BrowserState> => ({ tabs: [{ id: 'a', title: 'Shop', url, ...more }] })
+  const entry = (): HTMLElement => {
+    fireEvent.click(mounted.screen.getByRole('button', { name: en.more }))
+    return mounted.screen.getByRole('menuitem', { name: en.outside })
+  }
+
+  it('opens the page that is shown, within the same touch, and tells it nothing about DSH', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    await mount(at('https://www.shop.example/start?x=1#y'))
+    fireEvent.click(entry())
+    expect(open.mock.calls).toEqual([['https://www.shop.example/start?x=1#y', '_blank', 'noopener,noreferrer']])
+    expect(mounted.screen.queryByRole('menuitem')).toBeNull()
+  })
+
+  it.each(['about:blank', 'javascript:alert(1)', 'file:///C:/secret.txt', 'chrome-error://chromewebdata/', 'data:text/html,x', ''])('is closed for %s', async (url) => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    await mount(at(url, { refused: true }))
+    expect(mounted.screen.queryByRole('link')).toBeNull()
+    expect(entry().hasAttribute('disabled')).toBe(true)
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('stands beside a page that refuses, until there is another one', async () => {
+    const { screen, socket, place } = await mount(at('https://shop.example/login', { refused: true }))
+    const link = screen.getByRole('link', { name: en.outside })
+    expect(['href', 'target', 'rel'].map(name => link.getAttribute(name))).toEqual(['https://shop.example/login', '_blank', 'noopener noreferrer'])
+    expect(link.closest('[role="status"]')?.textContent).toContain(en.refused)
+    // The page can still be used: some let a person pass after a check.
+    expect(place.hasAttribute('data-pictured')).toBe(true)
+    expect(place.parentElement!.contains(link)).toBe(false)
+    act(() => { socket.says({ type: 'state', state: { ...page, ...at('https://other.example/') } }) })
+    expect(screen.queryByText(en.refused)).toBeNull()
+  })
+
+  it('counts for the tab in front only', async () => {
+    const tabs = [{ id: 'a', title: 'Shop', url: 'https://shop.example/' }, { id: 'b', title: 'Closed', url: 'https://closed.example/', refused: true as const }]
+    const { screen, socket } = await mount({ tabs })
+    expect(screen.queryByText(en.refused)).toBeNull()
+    act(() => { socket.says({ type: 'state', state: { ...page, tabs, tab: 'b' } }) })
+    expect(screen.getByRole('link', { name: en.outside }).getAttribute('href')).toBe('https://closed.example/')
+  })
+})
+
 describe('before there is a page', () => {
   it('puts the cursor into the address line, unless somebody writes elsewhere', async () => {
     const { screen } = await mount({ phase: 'none', tabs: [] }, { pictured: false })

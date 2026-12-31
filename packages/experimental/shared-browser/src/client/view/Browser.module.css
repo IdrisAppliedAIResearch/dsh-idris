@@ -162,6 +162,47 @@
   flex: none;
 }
 
+/* The website has turned the browser away. No alarm and nothing to answer, so it is as quiet as a notice. */
+.refused {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 6px 6px 12px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
+}
+
+.refusedText {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
+}
+
+/* A real link that looks like DSH's small outlined button. */
+.outside {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 10px;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xxs-12);
+  text-decoration: none;
+  white-space: nowrap;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-sm);
+}
+
+@media (hover: hover) {
+  .outside:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
 .notice {
   flex: 0 0 auto;
   padding: 6px 12px;
@@ -396,8 +437,15 @@
     font-size: 16px;
   }
 
-  .waiting {
+  .waiting,
+  .refused {
     padding-block: 8px;
+  }
+
+  .outside::after {
+    content: '';
+    position: absolute;
+    inset: -8px -6px;
   }
 
   /* The button looks as small as the strip needs it, and all of the strip's height belongs to the finger. */

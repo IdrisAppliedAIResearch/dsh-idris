@@ -7,7 +7,7 @@ import {
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '../locales.ts'
 import { addressOf, type BrowserView, type ViewState } from '../model/view.ts'
-import { shortAddress } from './address.ts'
+import { outsideOf, shortAddress } from './address.ts'
 import css from './Browser.module.css'
 
 /** One round button of the toolbar. */
@@ -87,13 +87,17 @@ export function Toolbar({ view, state, address, touch, onLeave, actions, t }: To
     view.type(undefined)
     onLeave(false)
   }
+  const outside = outsideOf(url)
   const items: MenuItem[] = [
+    { id: 'outside', label: t('outside'), disabled: outside === undefined },
     ...touch ? [{ id: 'paste', label: t('paste'), disabled: !open }] : [],
     { id: 'end', label: t('end'), danger: true, disabled: browser === undefined || browser.phase === 'none' },
   ]
   const choose = (id: string): void => {
     setMenu(false)
     if (id === 'end') view.steer('end')
+    // Browsers allow this only while the touch or click is going on.
+    else if (id === 'outside') window.open(outside, '_blank', 'noopener,noreferrer')
     else void navigator.clipboard.readText().then((text) => { if (text !== '') view.send({ type: 'text', text }) }, () => { /* The person said no. */ })
   }
   return (

@@ -25,6 +25,8 @@ export const en = {
   address: 'Search or enter an address',
   more: 'More',
   paste: 'Paste',
+  outside: 'Open in my browser',
+  refused: 'This site does not let automated browsers in.',
   end: 'Close browser',
   tabs: 'Browser tabs',
   closeTab: 'Close {title}',

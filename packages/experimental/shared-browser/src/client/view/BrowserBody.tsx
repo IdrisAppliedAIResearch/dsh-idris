@@ -5,7 +5,7 @@ import type { InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime } from '@d
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import { byFinger, isMac } from '../device.ts'
 import type {} from '../locales.ts'
-import { siteOf } from './address.ts'
+import { outsideOf, siteOf } from './address.ts'
 import { AskPanel } from './AskPanel.tsx'
 import type { BrowserInjected } from './face.ts'
 import { PageTabs } from './PageTabs.tsx'
@@ -110,6 +110,7 @@ export function BrowserBody({ useTabInfo, useBrowser, usePast, view, front, rend
   }, [asked, touch])
 
   const waiting = browser?.waiting
+  const outside = page?.refused === true ? outsideOf(page.url) : undefined
   return (
     <div ref={root} className={css.root} data-touch={touch || undefined}>
       <Toolbar view={model} state={state} address={address} touch={touch} onLeave={leaveAddress} actions={renderSlot('sharedBrowser.actions', { kind: tab.kind })} t={t} />
@@ -119,6 +120,12 @@ export function BrowserBody({ useTabInfo, useBrowser, usePast, view, front, rend
           <StateDot state="warning" />
           <span className={css.waitingReason}>{waiting.reason}</span>
           <Button variant="outline" size="sm" onClick={() => { model.send({ type: 'continue' }) }}>{t('continue')}</Button>
+        </div>
+      )}
+      {outside !== undefined && (
+        <div className={css.refused} role="status">
+          <span className={css.refusedText}>{t('refused')}</span>
+          <a className={css.outside} href={outside} target="_blank" rel="noopener noreferrer">{t('outside')}</a>
         </div>
       )}
       {notice !== undefined && <div className={css.notice} role="status">{notice}</div>}
