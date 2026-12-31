@@ -14,6 +14,10 @@ An **unofficial fork** of [DeepSeek Harness](https://github.com/deepseek-ai/deep
 - **[artifacts](https://github.com/IdrisAppliedAIResearch/dsh-idris/tree/idris/packages/experimental/artifacts)**: one button and one list for everything a chat has made: files, pictures and the browser, also what programs and subagents have made. New results open by themselves on the desktop, and on a phone you can share them.
 - **[conversation-bridge](https://github.com/IdrisAppliedAIResearch/dsh-idris/tree/idris/packages/experimental/conversation-bridge)**: the plugin behind that chat. Its app is [agent-group-chat](https://github.com/IdrisAppliedAIResearch/agent-group-chat). It also has a chat for you and Claude Code alone, and a tool with which an agent restarts what it runs on and goes on afterwards.
 
+A local model at work, with [artifacts](https://github.com/IdrisAppliedAIResearch/dsh-idris/tree/idris/packages/experimental/artifacts) and [shared-browser](https://github.com/IdrisAppliedAIResearch/dsh-idris/tree/idris/packages/experimental/shared-browser), on the desktop and on a phone:
+
+<img src="https://raw.githubusercontent.com/IdrisAppliedAIResearch/dsh-idris/idris/fork/demo/artifacts-desktop.gif" alt="A chat on the desktop: the agent draws an invitation, which opens by itself, writes a shopping list, and looks up a recipe in the browser. One list shows all three." width="70%"> <img src="https://raw.githubusercontent.com/IdrisAppliedAIResearch/dsh-idris/idris/fork/demo/artifacts-phone.gif" alt="The same on a phone: a blue dot says that something is new, and a tap opens the invitation and then the shopping list." width="26%">
+
 ## Before you use it
 
 **The shared chat gives away control.** Everyone who can write in it can act on the laptop: as published, the agent there has administrator rights and asks only before it deletes something. DSH's address for the phone signs in on behalf of whoever reaches it. So keep both in a private network, and leave the chat's login on unless only your own devices are there. How to change this is under [Security](https://github.com/IdrisAppliedAIResearch/dsh-idris/blob/idris/fork/README.md#security).
