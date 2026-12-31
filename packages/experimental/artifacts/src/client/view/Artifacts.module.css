@@ -1,0 +1,260 @@
+/* The button in the conversation's header looks like DSH's symbol for the sidebar beside it. */
+button.button {
+  position: relative;
+  flex: none;
+  width: 28px;
+  padding: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.button svg {
+  width: 15px;
+  height: 15px;
+}
+
+button.button[aria-pressed='true'] {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+/* Where DSH puts the dot on its symbol for the sidebar on the left. */
+.dot {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 0;
+}
+
+.news {
+  position: absolute;
+  inset-inline-end: 2px;
+  top: 2px;
+  width: 6px;
+  height: 6px;
+  background: var(--dsw-alias-state-business-primary);
+  border-radius: 50%;
+  corner-shape: round;
+}
+
+/* The two buttons in the head of the window look like the ones that DSH has there. */
+.anchor {
+  flex: none;
+}
+
+.tool,
+.list {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  gap: 4px;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  background: transparent;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  cursor: pointer;
+}
+
+.list[aria-expanded='true'] {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.tool[data-state='ready'] {
+  color: var(--dsw-alias-state-business-primary);
+}
+
+.tool[data-state='failed'] {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+@media (hover: hover) {
+  .tool:hover,
+  .list:hover {
+    color: var(--dsw-alias-label-primary);
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.menu {
+  position: fixed;
+  z-index: 100;
+  box-sizing: border-box;
+  width: 320px;
+  max-width: calc(100vw - 16px);
+  /* DSH's menu lets shine through what is behind it. Behind this one is a document full of words. */
+  background: var(--dsw-alias-bg-layer-2);
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l1);
+  box-shadow: var(--dsw-elevation-prominent);
+}
+
+.rows {
+  max-height: min(440px, calc(100dvh - 140px));
+  margin: 0;
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.row,
+.others {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 10px 0 8px;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-13);
+  text-align: start;
+  background: none;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  cursor: pointer;
+}
+
+.row[aria-current] {
+  background: var(--dsw-alias-interactive-bg-active);
+}
+
+@media (hover: hover) {
+  .row:hover:not([aria-current]),
+  .others:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.icon {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+}
+
+/* A long name gives way first, so that the time beside it stays whole. */
+.name {
+  flex: 1 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.time {
+  flex: 0 1 auto;
+  max-width: 45%;
+  overflow: hidden;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.time[data-waiting] {
+  color: var(--dsw-alias-state-warn-label);
+}
+
+.others {
+  gap: 4px;
+  padding-left: 40px;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xxs-12);
+}
+
+.others svg {
+  transition: transform 120ms ease;
+}
+
+.others[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+/* The tab of a picture that is no file, like DSH's own tab for files. */
+.picture {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--dsw-alias-bg-base);
+}
+
+.head {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  align-items: center;
+  box-sizing: border-box;
+  height: 38px;
+  padding: 0 6px 0 16px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
+}
+
+.title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-13);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.titleIcon {
+  flex: none;
+}
+
+.stage {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 12px;
+  overflow: auto;
+}
+
+.stage > * {
+  max-width: 100%;
+  height: auto;
+  margin: auto;
+  color: var(--dsw-alias-label-tertiary);
+  font: var(--dsw-font-xs-13);
+}
+
+.stage img {
+  border-radius: var(--dsw-radius-md);
+}
+
+@media (pointer: coarse) {
+  .button::after,
+  .tool::after,
+  .list::after {
+    content: '';
+    position: absolute;
+    inset: -8px;
+  }
+
+  .tool::after,
+  .list::after {
+    inset: -8px -2px;
+  }
+
+  .row,
+  .others {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .others svg {
+    transition: none;
+  }
+}

@@ -32,6 +32,8 @@ export interface ToolbarProps {
   readonly touch: boolean
   /** The person has entered an address, or has had enough of the address line. */
   readonly onLeave: (opened: boolean) => void
+  /** What other plugins add at the end. */
+  readonly actions: ReactNode
   readonly t: TranslateNS<'sharedBrowser'>
 }
 
@@ -40,7 +42,7 @@ export interface ToolbarProps {
  * @param props - the model, what it says, and the address line's element.
  * @returns one row of controls.
  */
-export function Toolbar({ view, state, address, touch, onLeave, t }: ToolbarProps): ReactNode {
+export function Toolbar({ view, state, address, touch, onLeave, actions, t }: ToolbarProps): ReactNode {
   const { browser, draft, wanted } = state
   const [editing, setEditing] = useState(false)
   const [menu, setMenu] = useState(false)
@@ -129,6 +131,7 @@ export function Toolbar({ view, state, address, touch, onLeave, t }: ToolbarProp
           </Button>
         )}
       />
+      {actions}
     </form>
   )
 }

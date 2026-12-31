@@ -1,13 +1,7 @@
 /** What a call of a browser tool says in one line. No DOM here. */
+import { FINE, LONG_PART, readFields, words } from '../../log.ts'
 import type { SharedBrowserKey } from '../locales.ts'
 import { shortAddress } from '../view/address.ts'
-
-/** The browser tools that get a row of their own. */
-export const BROWSER_TOOLS = [
-  'browser_open', 'browser_act', 'browser_snapshot', 'browser_find', 'browser_extract', 'browser_view', 'browser_status', 'browser_wait',
-  // Before there was `browser_view`; old conversations still have it.
-  'browser_screenshot',
-] as const
 
 /** Where a call stands. `stopped`: the person has stopped the agent. */
 export type RowState = 'preparing' | 'running' | 'ok' | 'error' | 'stopped'
@@ -22,7 +16,6 @@ export interface BrowserRowModel {
   readonly waiting: boolean
 }
 
-type Fields = Record<string, unknown>
 type Verb = 'open' | 'click' | 'fill' | 'select' | 'press' | 'scroll' | 'read' | 'find' | 'look' | 'status' | 'wait'
 
 const VERBS: Record<string, Verb> = {
@@ -30,41 +23,6 @@ const VERBS: Record<string, Verb> = {
   browser_view: 'look', browser_screenshot: 'look', browser_status: 'status', browser_wait: 'wait',
 }
 const ACTIONS: ReadonlySet<string> = new Set<Verb>(['click', 'fill', 'select', 'press', 'scroll'])
-/** Results that are no failure although they are not "ok". */
-const FINE: ReadonlySet<string> = new Set(['ok', 'nobody-came', 'page-asks', 'closed'])
-/** The long part of an answer. The engine writes everything that a row needs before it. */
-const LONG_PART = /,"(?:snapshot|data)":/
-
-/**
- * Read JSON whose end or middle is missing, up to the long part.
- * A page cannot fake that mark: in its words every quotation mark is escaped.
- */
-function readBeginning(text: string): Fields {
-  const mark = LONG_PART.exec(text)
-  if (mark === null) return {}
-  try {
-    return JSON.parse(`${text.slice(0, mark.index)}}`) as Fields
-  } catch (_noAnswer) {
-    return {}
-  }
-}
-
-/**
- * Read a JSON object.
- * @param text - arguments, which arrive piece by piece, or a result, of which DSH takes out the middle when it is very long.
- * @returns its fields, as far as they can be read.
- */
-export function readFields(text: string): Fields {
-  try {
-    const value: unknown = JSON.parse(text)
-    return typeof value === 'object' && value !== null ? value as Fields : {}
-  } catch (_incomplete) {
-    return readBeginning(text)
-  }
-}
-
-const words = (value: unknown): string => typeof value === 'string' ? value.replaceAll(/\s+/g, ' ').trim() : ''
-
 /**
  * Describe one call.
  * @param tool - the tool's name.
@@ -98,16 +56,6 @@ export function browserRow(tool: string, state: RowState, argsRaw: string, resul
     case 'read': case 'status': return { ...row, summary: shortAddress(words(answer.url)) }
     default: return { ...row, summary: words(answer.label) }
   }
-}
-
-/**
- * The website that a tool has answered with.
- * @param result - what the tool has answered.
- * @returns its address, or nothing when something went wrong or when it is no website.
- */
-export function websiteOf(result: string): string | undefined {
-  const { status, url } = readFields(result)
-  return typeof url === 'string' && /^https?:\/\/[^\s/?#]/i.test(url) && (status === undefined || FINE.has(words(status))) ? url : undefined
 }
 
 /** One of the pieces that DSH leaves of a long text in JSON: its beginning, its end, and between and behind them words of its own. */

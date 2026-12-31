@@ -11,6 +11,7 @@
     "skipLibCheck": true,
     "rootDir": "C:/",
     "paths": {
+      "@deepseek-ai/dsh-session-projection/types": ["../../../../AppData/Roaming/npm/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-session-projection/lib/types/types.d.ts", "../../../../../AppData/Roaming/npm/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-session-projection/lib/types/types.d.ts"],
       "@deepseek-ai/*": [
         "../../../../AppData/Roaming/npm/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/*/lib/types/index.d.ts",
         "../../../../AppData/Roaming/npm/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/*",

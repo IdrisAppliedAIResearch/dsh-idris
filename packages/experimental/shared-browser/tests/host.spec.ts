@@ -37,6 +37,7 @@ beforeEach(async () => {
   })
   const context = {
     effect: (start: () => () => void) => { stop = start() },
+    inject: vi.fn(),
     logger: { warn: vi.fn() },
     webServer: {
       registerUpgrade: (route: { path: string; handler: Handler }) => { handler = route.handler; return () => { handler = undefined } },

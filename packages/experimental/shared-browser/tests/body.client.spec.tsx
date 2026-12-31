@@ -5,8 +5,8 @@ import { useSyncExternalStore, type ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { BrowserState, PageField } from '../src/protocol.ts'
+import type { SharedBrowserView } from '../src/types.ts'
 import { en } from '../src/client/locales.ts'
-import type { BrowserTrace } from '../src/client/model/trace.ts'
 import { BrowserView, type ViewState } from '../src/client/model/view.ts'
 import { BrowserBody, type BrowserBodyProps } from '../src/client/view/BrowserBody.tsx'
 import { FakeSocket } from './fake-socket.client.ts'
@@ -18,7 +18,7 @@ const page: BrowserState = {
 const field = (kind: PageField['kind'], y: number): PageField => ({ x: 20, y, width: 350, height: 40, kind })
 
 let coarse = false
-let lastPage: { page?: string } = {}
+let lastPage: { url?: string } = {}
 /** The elements of the tabs that can be seen. */
 const inFront = new Set<HTMLElement>()
 const front = (element: HTMLElement): (() => void) => {
@@ -38,7 +38,8 @@ function tabOf(view: BrowserView, params?: { url: string }, revision = 1, visibl
   // Only the parts of the sidebar that the tab uses; the framework makes the rest.
   const props = {
     view: () => view, t: makeTranslate(en), front,
-    useTrace: (select: (trace: BrowserTrace) => unknown) => select({ used: true, waiting: false, ...lastPage }),
+    renderSlot: (name: string, owner: object) => <span data-testid={name}>{JSON.stringify(owner)}</span>,
+    usePast: (select: (past: SharedBrowserView) => unknown) => select({ used: true, waiting: false, ...lastPage }),
     useTabInfo: () => ({ tab }),
     useBrowser: (_key: string, select: (state: ViewState) => unknown) => {
       const { state: source } = view
@@ -388,6 +389,11 @@ describe('the toolbar', () => {
   })
 })
 
+it('has a place for the buttons of other plugins in its toolbar', async () => {
+  const { screen } = await mount()
+  expect(screen.getByTestId('sharedBrowser.actions').closest('form')).toBeTruthy()
+})
+
 it('tells the header while it can be seen', async () => {
   const { screen, view } = await mount()
   expect([...inFront].map(element => element.contains(mounted.place))).toEqual([true])
@@ -434,7 +440,7 @@ describe('before there is a page', () => {
   })
 
   it('offers the last page of the conversation, and opens it only when asked', async () => {
-    lastPage = { page: 'https://www.science.example/moon?x=1' }
+    lastPage = { url: 'https://www.science.example/moon?x=1' }
     const { screen, socket } = await mount({ phase: 'none', tabs: [] }, { pictured: false })
     expect(screen.getByText(en.empty)).toBeTruthy()
     expect(socket.of('go')).toEqual([])

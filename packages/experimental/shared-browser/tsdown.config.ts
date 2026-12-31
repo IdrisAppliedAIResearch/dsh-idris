@@ -12,7 +12,7 @@ const host: UserConfig = {
   dts: false,
   clean: false,
   plugins: [decoratorPlugin()],
-  deps: { alwaysBundle: [/^@deepseek-ai\//, 'ws'] },
+  deps: { alwaysBundle: [/^@deepseek-ai\//, 'ws', 'zod'] },
 };
 
 // The page's half comes from the shared client preset, the harness's half stays self-contained.

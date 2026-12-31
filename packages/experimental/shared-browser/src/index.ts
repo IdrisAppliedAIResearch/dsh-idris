@@ -10,11 +10,14 @@ import type { Duplex } from 'node:stream'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
+import type {} from '@deepseek-ai/dsh-session-projection'
 import { WebSocketServer, type RawData, type WebSocket } from 'ws'
+import { sharedBrowserProjection } from './projection.ts'
 import { SHARED_BROWSER_PATH } from './protocol.ts'
 import type { CopiedMessage, FileHead, HostMessage, PictureHead, ViewMessage } from './protocol.ts'
 
 export type * from './protocol.ts'
+export type * from './types.ts'
 export { SHARED_BROWSER_PATH } from './protocol.ts'
 
 /** One open view, as the browser sees it. */
@@ -146,4 +149,6 @@ export function apply(ctx: Context): void {
       server.close()
     }
   }, 'shared-browser: route')
+  // Without it, a page knows about a browser only while it is open.
+  ctx.inject(['sessionProjections'], async (scope) => { await scope.sessionProjections.register(sharedBrowserProjection) })
 }

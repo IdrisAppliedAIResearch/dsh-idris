@@ -8,8 +8,8 @@ import { SidebarRightTabRegistry } from '@deepseek-ai/dsh-client-ui-sidebar-righ
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BrowserRowInjected } from '../src/client/chat/BrowserRow.tsx'
-import { BROWSER_TOOLS } from '../src/client/chat/rows.ts'
 import { apply, inject } from '../src/client/index.ts'
+import { BROWSER_TOOLS } from '../src/log.ts'
 import { BrowserView } from '../src/client/model/view.ts'
 import type { BrowserToggleInjected } from '../src/client/header/BrowserToggle.tsx'
 import type { BrowserInjected } from '../src/client/view/face.ts'
@@ -24,6 +24,8 @@ async function start({ builtIn = false, dark = false } = {}) {
   const commands: ShortcutCommand[] = []
   const words: string[] = []
   const events = createSnapshotStore<object>({ entries: [], revision: 0, change: { kind: 'replace', entries: [] } })
+  /** What the host says about the browser; nothing before it has. */
+  const past = createSnapshotStore<object | undefined>(undefined)
   const mounted = createSnapshotStore<SessionId | undefined>(session)
   const list = createSnapshotStore<object>({ byId: {}, phase: 'pending' })
   const lifetime = new AbortController()
@@ -48,7 +50,7 @@ async function start({ builtIn = false, dark = false } = {}) {
   ctx.provide('connection', connection as never)
   ctx.provide('uiWorkspace' as never, uiWorkspace as never)
   ctx.provide('sessions', {
-    binding: () => ({ eventSource: events }), list,
+    binding: () => ({ eventSource: events, session: { projections: { faceOf: (key: string) => key === 'sharedBrowser' ? past : undefined } } }), list,
     // The parent's list of its subagents arrives only when it is asked for.
     refreshProjections: vi.fn(async (parent: SessionId) => { children.set('child', { parentSessionId: parent, childSessionId: 'child', mode: 'continuable' }) }),
     subagentAddress: (id: SessionId) => children.get(id),
@@ -65,7 +67,7 @@ async function start({ builtIn = false, dark = false } = {}) {
   } as never)
   const fiber = await ctx.plugin({ inject, apply })
   return {
-    tabs, entries, commands, words, sidebarRight, connection, uiWorkspace, mounted, list, lifetime,
+    ctx, past, tabs, entries, commands, words, sidebarRight, connection, uiWorkspace, mounted, list, lifetime,
     entry: (name: string, key?: string) => entries.find(entry => entry.name === name && (key === undefined || entry.key === key))!,
     opens: () => { events.set({ change: { kind: 'append', entries: [{ event: { type: 'tool/call', data: { name: 'browser_open' } } }] } }) },
     turns: (next: 'light' | 'dark') => {
@@ -217,6 +219,29 @@ describe('the button in the header', () => {
     expect(again.button.known()).toBe(true)
     await again.dsh.stop()
   })
+})
+
+it('is one of the artifacts where there is a place for them, and stands alone again without it', async () => {
+  const dsh = await start()
+  const joined = () => (dsh.entry('conversation.session.header.utilities').inject(session) as BrowserToggleInjected).hooks.joined.getSnapshot()
+  expect(joined()).toBe(false)
+  const added: { kind: string; state: (session: SessionId) => { getSnapshot: () => object } }[] = []
+  const away = vi.fn()
+  const place = await dsh.ctx.plugin({
+    apply: (ctx: Context) => {
+      ctx.provide('artifacts' as never, { add: (source: typeof added[number]) => { added.push(source); return away } } as never)
+    },
+  })
+  await vi.waitFor(() => { expect(joined()).toBe(true) })
+  const state = added[0]!.state(session)
+  expect([added.length, added[0]!.kind, state.getSnapshot()]).toEqual([1, 'browser', { present: false, waiting: false }])
+  dsh.past.set({ used: true, waiting: true, url: 'https://www.shop.example/a' })
+  expect(state.getSnapshot()).toEqual({ present: true, waiting: true, detail: 'shop.example' })
+  expect(state.getSnapshot()).toBe(state.getSnapshot())
+  await place.dispose()
+  await vi.waitFor(() => { expect(joined()).toBe(false) })
+  expect(away).toHaveBeenCalledTimes(1)
+  await dsh.stop()
 })
 
 it('leads from a row of a subagent beside the chat to the subagent and its browser', async () => {

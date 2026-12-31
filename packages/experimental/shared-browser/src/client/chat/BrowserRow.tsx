@@ -5,8 +5,9 @@ import { DisclosureRow, IconGlobeOutlineRegular, IconInspectOutlineRegular, Stat
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { PropsLocale, PropsRenderFactories } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ToolCallViewProps } from '@deepseek-ai/dsh-client-ui-tool/client'
+import { readFields } from '../../log.ts'
 import type {} from '../locales.ts'
-import { browserRow, readFields, readable, type RowState } from './rows.ts'
+import { browserRow, readable, type RowState } from './rows.ts'
 import css from './BrowserRow.module.css'
 
 /** What the row can do. */

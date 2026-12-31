@@ -1,5 +1,7 @@
 /** Shows the browser by itself when the agent opens its first page: once per conversation, and never on a phone. */
-import type { LogEntry } from './model/trace.ts'
+
+/** One event of the log. */
+export interface LogEntry { readonly event: { readonly type: string; readonly data?: unknown } }
 
 /** The part of a session's event window that tells what has just happened. */
 export interface LiveEvents {

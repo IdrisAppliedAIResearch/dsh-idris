@@ -1,7 +1,7 @@
 /** The tab "Browser": the picture of the page that the agent and the person use together, and what belongs around it. */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Button, ConnectionIndicator, ShortcutKeys, StateDot } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRenderSlots, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import { byFinger, isMac } from '../device.ts'
 import type {} from '../locales.ts'
@@ -15,18 +15,19 @@ import css from './Browser.module.css'
 
 /** Props of {@link BrowserBody}. */
 export type BrowserBodyProps = PropsRuntime<'sidebar.right.pane.tab'> & PropsLocale<'sharedBrowser'> & InjectFace<BrowserInjected>
+  & PropsRenderSlots<'sharedBrowser.actions'>
 
 /**
  * Render the browser.
  * @param props - the sidebar tab, its view and the words.
  * @returns toolbar, tabs, notices and the picture.
  */
-export function BrowserBody({ useTabInfo, useBrowser, useTrace, view, front, t }: BrowserBodyProps): ReactNode {
+export function BrowserBody({ useTabInfo, useBrowser, usePast, view, front, renderSlot, t }: BrowserBodyProps): ReactNode {
   const { tab } = useTabInfo()
   const model = view(tab.id)
   const state = useBrowser(tab.id, value => value) ?? model.state.getSnapshot()
   const { browser, outage, notice, pictured, cursor, page: count } = state
-  const last = useTrace(trace => trace.page)
+  const last = usePast(past => past.url)
   const [touch] = useState(byFinger)
   const root = useRef<HTMLDivElement>(null)
   const address = useRef<HTMLInputElement>(null)
@@ -111,7 +112,7 @@ export function BrowserBody({ useTabInfo, useBrowser, useTrace, view, front, t }
   const waiting = browser?.waiting
   return (
     <div ref={root} className={css.root} data-touch={touch || undefined}>
-      <Toolbar view={model} state={state} address={address} touch={touch} onLeave={leaveAddress} t={t} />
+      <Toolbar view={model} state={state} address={address} touch={touch} onLeave={leaveAddress} actions={renderSlot('sharedBrowser.actions', { kind: tab.kind })} t={t} />
       {browser !== undefined && browser.tabs.length > 1 && <PageTabs browser={browser} view={model} t={t} />}
       {waiting !== undefined && (
         <div className={css.waiting} role="status">

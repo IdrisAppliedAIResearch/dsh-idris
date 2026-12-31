@@ -1,5 +1,6 @@
 /** Page half of the shared browser: the tab "Browser" in the right sidebar and the browser tools' rows in the chat. */
 import type { ShortcutCommandId } from '@deepseek-ai/dsh-client-shortcuts/client'
+import type { ComponentType } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { TabId } from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
@@ -11,18 +12,19 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type { ThemeSnapshot } from '@deepseek-ai/dsh-client-ui-theme/client'
 import type {} from '@deepseek-ai/dsh-client-ui-tool/client'
 import { createSnapshotStore, type ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import { GuideArtworkBrowser } from '@deepseek-ai/dsh-client-ui-primitives'
+import { GuideArtworkBrowser, IconGlobeOutlineRegular, type IconProps } from '@deepseek-ai/dsh-client-ui-primitives'
+import { BROWSER_TOOLS } from '../log.ts'
 import { SHARED_BROWSER_PATH } from '../protocol.ts'
+import type { SharedBrowserView } from '../types.ts'
 import { whenPageOpens } from './auto-open.ts'
 import { BrowserRow, type BrowserRowInjected } from './chat/BrowserRow.tsx'
-import { BROWSER_TOOLS } from './chat/rows.ts'
 import { byFinger } from './device.ts'
 import { BrowserToggle, type BrowserToggleInjected } from './header/BrowserToggle.tsx'
 import { readLink, type Link } from './link-in.ts'
 import { NAMESPACE, en } from './locales.ts'
-import { traceOf, type BrowserTrace } from './model/trace.ts'
 import { BrowserView } from './model/view.ts'
 import { Remembered } from './remembered.ts'
+import { siteOf } from './view/address.ts'
 import { BrowserBody } from './view/BrowserBody.tsx'
 import { BrowserTitle } from './view/BrowserTitle.tsx'
 import type { BrowserInjected } from './view/face.ts'
@@ -39,6 +41,7 @@ const KIND = 'browser'
 const SHORTCUT = 'browser.new' as ShortcutCommandId
 /** Below this width the sidebar covers the chat, so it does not open by itself. The same number as in ui-sidebar-right. */
 const BESIDE_THE_CHAT = 768
+const UNUSED: SharedBrowserView = { used: false, waiting: false }
 
 /**
  * Register the tab, its shortcut and the rows.
@@ -72,9 +75,13 @@ export function apply(ctx: Context): void {
     }, { once: true })
     return view
   }
-  const trace = (session: SessionId): ObservableSnapshot<BrowserTrace> => {
-    const log = ctx.sessions.binding(session)?.eventSource
-    return log === undefined ? createSnapshotStore<BrowserTrace>({ used: false, waiting: false }) : traceOf(log)
+  /** What the whole log of a conversation tells about its browser. The host reads it; a page has loaded a part of it only. */
+  const past = (session: SessionId): ObservableSnapshot<SharedBrowserView> => {
+    const face = ctx.sessions.binding(session)?.session.projections.faceOf('sharedBrowser')
+    return {
+      getSnapshot: () => face?.getSnapshot() as SharedBrowserView | undefined ?? UNUSED,
+      subscribe: listener => face?.subscribe(listener) ?? (() => {}),
+    }
   }
   /** The conversations whose browser can be seen, with the elements of its tabs. */
   const inFront = createSnapshotStore<ReadonlyMap<SessionId, readonly HTMLElement[]>>(new Map())
@@ -91,7 +98,7 @@ export function apply(ctx: Context): void {
       setFront(session, elements => [...elements, element])
       return () => { setFront(session, elements => elements.filter(other => other !== element)) }
     },
-    hooks: { trace: trace(session) },
+    hooks: { past: past(session) },
     keyedHooks: { browser: key => viewOf(session, key).state },
   })
 
@@ -155,6 +162,7 @@ export function apply(ctx: Context): void {
   }), 'shared-browser: tab type')
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab', key: ID, locale: NAMESPACE, inject: injected,
+    children: { 'sharedBrowser.actions': { kind: 'list', scope: 'session' } },
   }, BrowserBody)), 'shared-browser: tab')
   ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
     name: 'sidebar.right.pane.tab.title', key: ID, locale: NAMESPACE, inject: injected,
@@ -162,6 +170,17 @@ export function apply(ctx: Context): void {
 
   const kept = storage()
   const known = new Remembered(kept, 'dsh.shared-browser.known.v1')
+  const joined = createSnapshotStore(false)
+  ctx.inject(['artifacts' as never], (scope) => {
+    // There, the browser is one entry among the files of the conversation.
+    scope.effect(() => (scope as object as { readonly artifacts: Artifacts }).artifacts.add({
+      kind: KIND, icon: IconGlobeOutlineRegular, title: () => t('title'), waiting: () => t('row.wait.running'), open: show,
+      state: session => presence(past(session), ctx.sidebarRight.openTabs, tabs => known.has(session)
+        || tabs.some(tab => tab.sessionId === session && tab.kind === KIND)),
+    }), 'shared-browser: one of the artifacts')
+    joined.set(true)
+    scope.effect(() => () => { joined.set(false) }, 'shared-browser: alone again')
+  })
   ctx.effect(() => ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
     // Behind all others, so that it stands beside DSH's symbol for the sidebar.
     name: 'conversation.session.header.utilities', id: 'shared-browser', order: 100, locale: NAMESPACE,
@@ -170,7 +189,7 @@ export function apply(ctx: Context): void {
       toggle: () => { toggle(session) },
       known: () => known.has(session),
       remember: () => { known.add(session) },
-      hooks: { trace: trace(session), openTabs: ctx.sidebarRight.openTabs, shown: inFront },
+      hooks: { past: past(session), openTabs: ctx.sidebarRight.openTabs, shown: inFront, joined },
     }),
   }, BrowserToggle)), 'shared-browser: button in the header')
 
@@ -233,6 +252,42 @@ interface SubagentAddress {
 
 /** The part of DSH's navigation (ui-workspace) that is used here. */
 interface Navigation { openSession(target: SessionId | SubagentAddress): void }
+
+/** The part of `ctx.artifacts` (dsh-artifacts) that is used here. */
+interface Artifacts {
+  add(source: {
+    readonly kind: string
+    readonly icon: ComponentType<IconProps>
+    readonly title: () => string
+    readonly waiting: () => string
+    readonly state: (session: SessionId) => ObservableSnapshot<Presence>
+    readonly open: (session: SessionId) => void
+  }): () => void
+}
+
+/** How the browser stands in one conversation. */
+interface Presence { readonly present: boolean; readonly waiting: boolean; readonly detail?: string }
+
+function presence<T>(
+  past: ObservableSnapshot<SharedBrowserView>, tabs: ObservableSnapshot<T>, has: (tabs: T) => boolean,
+): ObservableSnapshot<Presence> {
+  let last: Presence = { present: false, waiting: false }
+  return {
+    getSnapshot() {
+      const { used, waiting, url } = past.getSnapshot()
+      const present = used || has(tabs.getSnapshot())
+      const detail = url === undefined ? undefined : siteOf(url)
+      if (last.present !== present || last.waiting !== waiting || last.detail !== detail) {
+        last = { present, waiting, ...detail === undefined ? {} : { detail } }
+      }
+      return last
+    },
+    subscribe(listener) {
+      const stops = [past.subscribe(listener), tabs.subscribe(listener)]
+      return () => { for (const stop of stops) stop() }
+    },
+  }
+}
 
 /** Private windows of some browsers refuse. */
 function storage(): Storage | undefined {
